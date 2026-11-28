@@ -11,6 +11,7 @@ import { getActiveTripId } from "@/lib/constants";
 import { haversine, fmtDistance, geoFailureKind } from "@/lib/geo";
 import { hebDate, ils, daysBetween, todayLocal } from "@/lib/format";
 import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
+import { MarkVisitedButton } from "@/components/MarkVisited";
 import { EmptyState } from "@/components/EmptyState";
 import { ClientOnly } from "@/components/ClientOnly";
 import { MapSkeleton } from "@/components/MapSkeleton";
@@ -976,12 +977,14 @@ function MapPickCard({ rec, onDone }: { rec: Rec; onDone: () => void }) {
       <div className="flex gap-2">
         {navHref && (
           <a href={navHref} target="_blank" rel="noreferrer"
-            className="flex-1 h-10 rounded-md border border-border flex items-center justify-center gap-1 text-sm">
+            className="flex-1 min-h-11 rounded-md border border-border flex items-center justify-center gap-1 text-sm">
             <Navigation size={14} /> ניווט
           </a>
         )}
+        <MarkVisitedButton recId={current.id}
+          className="flex-1 min-h-11 rounded-md border border-border flex items-center justify-center gap-1 text-sm" />
         <button onClick={() => setDayPickerOpen(true)}
-          className="flex-1 h-10 rounded-md bg-[color:var(--accent)] text-white text-sm min-h-0">
+          className="flex-1 min-h-11 rounded-md bg-[color:var(--accent)] text-white text-sm">
           + הוסף ליום
         </button>
       </div>

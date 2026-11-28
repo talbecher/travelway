@@ -45,6 +45,7 @@ import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
 import { DaySnapshotsSheet } from "@/components/DaySnapshotsSheet";
 import { RatingSheet } from "@/components/RatingSheet";
+import { MarkVisitedButton } from "@/components/MarkVisited";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
@@ -2528,6 +2529,10 @@ function StopNearbyRecsSection({
                   >
                     <Navigation size={14} /> נווט
                   </a>
+                  <MarkVisitedButton
+                    recId={rec.id}
+                    className="flex-1 min-h-11 rounded-xl border border-border bg-card text-[13px] inline-flex items-center justify-center gap-1.5"
+                  />
                   <button
                     type="button"
                     onClick={() => onAdd?.(rec)}
@@ -2714,6 +2719,10 @@ function NearbyRecCard({
         >
           <Plus size={14} /> הוסף ליום הזה
         </button>
+        <MarkVisitedButton
+          recId={rec.id}
+          className="min-h-11 px-3 rounded-xl border border-border bg-card text-[13px] inline-flex items-center gap-1.5"
+        />
         <a
           href={href}
           target="_blank"
