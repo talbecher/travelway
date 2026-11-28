@@ -12,6 +12,7 @@ import {
 import { BottomSheet } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { MapSkeleton } from "@/components/MapSkeleton";
+import { MarkVisitedButton } from "@/components/MarkVisited";
 import { RecDescription } from "@/components/RecDescription";
 import type { MapNearbyRec } from "@/components/DayMap";
 import { resolveDayLocation } from "@/lib/day-location";
@@ -227,46 +228,51 @@ export function StopActionsSheet({
             </ClientOnly>
           </div>
           {selected && (
-            <div
-              className="flex items-center gap-3 rounded-xl border border-border bg-card p-3"
-              data-stop-rec-card
-            >
-              <span
-                className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-dashed border-border text-[19px]"
-                aria-hidden="true"
-              >
-                {recTypeIcon(selected.rec.type)}
-              </span>
-              <div className="min-w-0 flex-1">
-                <p className="truncate text-[14px] font-semibold">
-                  <bdi>{selected.rec.name}</bdi>
-                </p>
-                <p className="text-[12px] text-muted-foreground">
-                  {fmtDistance(selected.km)} מהתחנה
-                </p>
-                <RecDescription key={selected.rec.id} text={selected.rec.notes} />
+            <div className="space-y-2 rounded-xl border border-border bg-card p-3" data-stop-rec-card>
+              <div className="flex items-center gap-3">
+                <span
+                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border-2 border-dashed border-border text-[19px]"
+                  aria-hidden="true"
+                >
+                  {recTypeIcon(selected.rec.type)}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <p className="truncate text-[14px] font-semibold">
+                    <bdi>{selected.rec.name}</bdi>
+                  </p>
+                  <p className="text-[12px] text-muted-foreground">
+                    {fmtDistance(selected.km)} מהתחנה
+                  </p>
+                  <RecDescription key={selected.rec.id} text={selected.rec.notes} />
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedRecId(null)}
+                  aria-label="סגור כרטיס"
+                  className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground"
+                >
+                  <X size={16} />
+                </button>
               </div>
-              <a
-                href={navigationHref({
-                  title: selected.rec.name,
-                  latitude: selected.point.lat,
-                  longitude: selected.point.lng,
-                  google_maps_url: selected.rec.google_maps_url,
-                })}
-                target="_blank"
-                rel="noreferrer"
-                className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-xl border border-border px-3.5 text-[13px] font-medium"
-              >
-                <Navigation size={14} /> נווט
-              </a>
-              <button
-                type="button"
-                onClick={() => setSelectedRecId(null)}
-                aria-label="סגור כרטיס"
-                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full text-muted-foreground"
-              >
-                <X size={16} />
-              </button>
+              <div className="flex gap-2">
+                <a
+                  href={navigationHref({
+                    title: selected.rec.name,
+                    latitude: selected.point.lat,
+                    longitude: selected.point.lng,
+                    google_maps_url: selected.rec.google_maps_url,
+                  })}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3.5 text-[13px] font-medium"
+                >
+                  <Navigation size={14} /> נווט
+                </a>
+                <MarkVisitedButton
+                  recId={selected.rec.id}
+                  className="inline-flex min-h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border border-border px-3.5 text-[13px] font-medium"
+                />
+              </div>
             </div>
           )}
         </div>

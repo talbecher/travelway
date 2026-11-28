@@ -1,7 +1,7 @@
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Calendar, Wallet, Star, Plus, AlertTriangle, MapPin, ChevronLeft, ChevronDown, MessagesSquare, FileText, ExternalLink, ReceiptText, Hotel, Check } from "lucide-react";
 import { useTrip, useExpenses, useDays, useRecs, useHotels, useTripIsActive } from "@/hooks/use-trip";
 import { HayinuKanSheet } from "@/components/HayinuKanSheet";
@@ -21,7 +21,7 @@ import { buildDeadlines, URGENCY_COLOR, deadlineLabel, daysLeftLabel, type Deadl
 import { NowNextCard } from "@/components/NowNextCard";
 import { MarkBookedSheet } from "@/components/MarkBookedSheet";
 import { ChecklistCard } from "@/components/ChecklistCard";
-import { assertOnline, useOnline } from "@/hooks/use-online";
+import { useOnline } from "@/hooks/use-online";
 import { toast } from "sonner";
 import { PreTripHero } from "@/components/home/PreTripHero";
 import {
@@ -39,8 +39,7 @@ import { NearMeTile } from "@/components/home/NearMeTile";
 import { TodayStopsList } from "@/components/home/TodayStopsList";
 import { StopActionsSheet } from "@/components/home/StopActionsSheet";
 import { NearbyPlaceSheet, type NearbyPlaceSelection, type NearbyToday } from "@/components/home/NearbyPlaceSheet";
-import { RatingSheet } from "@/components/RatingSheet";
-import { markRecommendationVisited, restoreRecommendationStatus } from "@/lib/recommendations";
+import { useMarkVisited } from "@/components/MarkVisited";
 import { clearPendingNav, pendingNavHighlightId, promotePendingNav, readPendingNav, shouldClearPendingNav, writePendingNav, type PendingNav } from "@/lib/nearby-pending-nav";
 import { TodayDocumentsCard } from "@/components/DayDocuments";
 import { useTripTodayKey } from "@/hooks/use-trip-today-key";
@@ -1725,55 +1724,7 @@ function NearbyCard({ recs, onSeeAll, variant = "default", today = null }: { rec
   );
 
   // Quick "היינו כאן" (✓ on a row): status only on the existing recommendation, never a day entry.
-  const qc = useQueryClient();
-  const markingRef = useRef(new Set<string>());
-  const [rating, setRating] = useState<{ id: string; name: string; rating?: number; review?: string } | null>(null);
-  const refreshAfterVisit = () => {
-    qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-    qc.invalidateQueries({ queryKey: ["day-entries"] });
-    qc.invalidateQueries({ queryKey: ["recs"] });
-    qc.invalidateQueries({ queryKey: ["linked-recs"] });
-  };
-  const quickVisit = async (rec: NearbyRec) => {
-    if (rec.status === "visited" || markingRef.current.has(rec.id) || !assertOnline()) return;
-    markingRef.current.add(rec.id);
-    const prev = { status: rec.status, visited_at: rec.visited_at };
-    const clearedNav = pendingNav?.recId === rec.id ? pendingNav : null;
-    try {
-      await markRecommendationVisited(rec);
-    } catch (e) {
-      toast.error(e instanceof Error ? e.message : "שגיאה בשמירה");
-      return;
-    } finally {
-      markingRef.current.delete(rec.id);
-    }
-    if (clearedNav) {
-      clearPendingNav();
-      setPendingNav(null);
-    }
-    refreshAfterVisit();
-    toast.success("✅ סומן שביקרתם", {
-      action: {
-        label: "בטל",
-        onClick: async () => {
-          try {
-            await restoreRecommendationStatus(rec.id, prev);
-          } catch (e) {
-            toast.error(e instanceof Error ? e.message : "שגיאה בביטול");
-            return;
-          }
-          setRating((r) => (r?.id === rec.id ? null : r));
-          // Put the cleared navigation back; the expiry effect drops it if it has aged out.
-          if (clearedNav) {
-            writePendingNav(clearedNav);
-            setPendingNav(clearedNav);
-          }
-          refreshAfterVisit();
-        },
-      },
-    });
-    setRating({ id: rec.id, name: rec.name, rating: rec.rating ?? undefined, review: rec.review ?? undefined });
-  };
+  const { markVisited: quickVisit, ratingSheet } = useMarkVisited({ onPendingNavChange: setPendingNav });
 
   const filters: Array<{ key: "food" | "attraction" | "all"; label: string }> = [
     { key: "food", label: "🍜 אוכל" },
@@ -1925,15 +1876,7 @@ function NearbyCard({ recs, onSeeAll, variant = "default", today = null }: { rec
         ראו מה קרוב על המפה
       </button>
       <NearbyPlaceSheet place={selected} onClose={() => setSelected(null)} today={today} onNavigate={recordNavigation} />
-      {rating && (
-        <RatingSheet
-          recId={rating.id}
-          recName={rating.name}
-          initialRating={rating.rating}
-          initialReview={rating.review}
-          onClose={() => setRating(null)}
-        />
-      )}
+      {ratingSheet}
     </section>
   );
 }
