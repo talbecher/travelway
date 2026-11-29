@@ -90,6 +90,22 @@ export function primaryCity(label: string | null | undefined): string | null {
   return /←|<-/.test(label ?? "") ? parts[0] : parts[parts.length - 1];
 }
 
+/** " — " / " – " separates the city from the day's title in itinerary labels. */
+const TITLE_SPLIT = /\s+[—–]\s+/;
+
+/**
+ * City name from a full day label:
+ *   "Tokyo — Meiji Jingu, Harajuku"           -> "Tokyo"
+ *   "Kawaguchiko → Kyoto — Fushimi Inari"     -> "Kyoto"
+ *   "Kawaguchiko → Kyoto"                     -> "Kyoto"
+ * The part before the first dash is the place; a transit day counts under its
+ * destination (see primaryCity).
+ */
+export function extractCity(label: string | null | undefined): string | null {
+  const head = (label ?? "").split(TITLE_SPLIT)[0];
+  return primaryCity(head);
+}
+
 // ---------------------------------------------------------------- pace
 
 export type PacePhase = "before" | "during" | "after" | "unknown";
@@ -185,24 +201,15 @@ export function prepaidExpenses<T extends DailyExpenseInput>(
 
 // ---------------------------------------------------------------- day rows
 
-export type DayRange = "week" | "all";
-
-export type DayFilters = {
-  range: DayRange;
-  city: string | null;
-  category: string | null;
-};
-
 export type DayRow<T extends DailyExpenseInput = DailyExpenseInput> = {
   date: string;
   /** 1-based day of the trip. */
   dayNumber: number;
-  /** Raw itinerary label, e.g. "Kawaguchiko → Kyoto". */
+  /** Raw itinerary label, e.g. "Tokyo — Meiji Jingu, Harajuku". */
   cityLabel: string | null;
-  /** City the day is counted under (see primaryCity). */
+  /** City the day is counted under (see extractCity). */
   city: string | null;
   isToday: boolean;
-  /** Totals for the expenses that pass the category filter. */
   total: number;
   byCategory: Record<string, number>;
   items: T[];
@@ -210,9 +217,7 @@ export type DayRow<T extends DailyExpenseInput = DailyExpenseInput> = {
 
 /**
  * One row per trip day from the start until today (or the last day after the
- * trip), newest first. Future days are omitted. The range and category filters
- * apply; the city filter is applied separately by `filterRowsByCity` so the
- * city breakdown can still list every city.
+ * trip), newest first. Future days are omitted; empty days are kept.
  */
 export function buildDayRows<T extends DailyExpenseInput>(args: {
   expenses: T[];
@@ -220,17 +225,14 @@ export function buildDayRows<T extends DailyExpenseInput>(args: {
   end: string | null | undefined;
   today: string;
   cityByDate: Record<string, string | null | undefined>;
-  range: DayRange;
-  category: string | null;
 }): DayRow<T>[] {
   const span = tripSpan(args.start, args.end);
   const t = isoToDayNum(args.today);
   if (!span || t == null || t < span.s) return [];
   const last = Math.min(span.e, t);
-  const first = args.range === "week" ? Math.max(span.s, last - 6) : span.s;
+  const first = span.s;
   const byDate = new Map<string, T[]>();
   for (const x of args.expenses) {
-    if (args.category && x.category !== args.category) continue;
     const key = isoToDayNum(x.expense_date);
     if (key == null || key < first || key > last) continue;
     const iso = dayNumToIso(key);
@@ -254,7 +256,7 @@ export function buildDayRows<T extends DailyExpenseInput>(args: {
       date,
       dayNumber: n - span.s + 1,
       cityLabel: label,
-      city: primaryCity(label),
+      city: extractCity(label),
       isToday: n === t,
       total,
       byCategory,
@@ -262,10 +264,6 @@ export function buildDayRows<T extends DailyExpenseInput>(args: {
     });
   }
   return rows;
-}
-
-export function filterRowsByCity<T extends DailyExpenseInput>(rows: DayRow<T>[], city: string | null): DayRow<T>[] {
-  return city ? rows.filter((r) => r.city === city) : rows;
 }
 
 export type CityStat = { city: string; days: number; total: number; average: number };
@@ -286,16 +284,6 @@ export function cityBreakdown(rows: DayRow[]): CityStat[] {
     .map(([city, s]) => ({ city, days: s.days, total: s.total, average: s.days > 0 ? s.total / s.days : 0 }));
 }
 
-/** Distinct trip cities from the itinerary labels, in trip order. */
-export function tripCities(cityByDate: Record<string, string | null | undefined>): string[] {
-  const seen: string[] = [];
-  for (const date of Object.keys(cityByDate).sort()) {
-    const c = primaryCity(cityByDate[date]);
-    if (c && !seen.includes(c)) seen.push(c);
-  }
-  return seen;
-}
-
 /** Category keys with a non-zero amount, known order first, then extras. */
 export function categoriesPresent(amounts: Record<string, number>[], knownOrder: string[]): string[] {
   const seen = new Set<string>();
@@ -306,4 +294,43 @@ export function categoriesPresent(amounts: Record<string, number>[], knownOrder:
 /** Largest day total in the rows — the 100% width of the bars. */
 export function maxDayTotal(rows: DayRow[]): number {
   return rows.reduce((m, r) => Math.max(m, r.total), 0);
+}
+
+export type CategoryStat = { category: string; total: number; count: number };
+
+/** Totals per category, largest first (ties: known order). Zero totals are dropped. */
+export function categoryTotals(expenses: DailyExpenseInput[], knownOrder: string[]): CategoryStat[] {
+  const map = new Map<string, CategoryStat>();
+  for (const x of expenses) {
+    const s = map.get(x.category) ?? { category: x.category, total: 0, count: 0 };
+    s.total += amountOf(x);
+    s.count += 1;
+    map.set(x.category, s);
+  }
+  const rank = (k: string) => {
+    const i = knownOrder.indexOf(k);
+    return i < 0 ? knownOrder.length : i;
+  };
+  return [...map.values()]
+    .filter((s) => s.total !== 0)
+    .sort((a, b) => b.total - a.total || rank(a.category) - rank(b.category) || a.category.localeCompare(b.category));
+}
+
+/** Category amounts of a group of expenses, for a breakdown bar. */
+export function categoryAmounts(expenses: DailyExpenseInput[]): Record<string, number> {
+  const m: Record<string, number> = {};
+  for (const x of expenses) m[x.category] = (m[x.category] ?? 0) + amountOf(x);
+  return m;
+}
+
+/** "over" when an amount is above the allowed daily spend; null when there is no allowance. */
+export function amountTone(amount: number, allowed: number | null): "ok" | "over" | null {
+  if (allowed == null) return null;
+  return amount > allowed ? "over" : "ok";
+}
+
+/** Bar width in percent of `max`; 0 for empty, at least 2% for any positive amount. */
+export function barPercent(amount: number, max: number): number {
+  if (!(amount > 0) || !(max > 0)) return 0;
+  return Math.max(2, Math.min(100, (amount / max) * 100));
 }

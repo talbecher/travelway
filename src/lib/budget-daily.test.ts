@@ -11,11 +11,14 @@ import {
   computePace,
   prepaidExpenses,
   buildDayRows,
-  filterRowsByCity,
   cityBreakdown,
-  tripCities,
   categoriesPresent,
   maxDayTotal,
+  extractCity,
+  categoryTotals,
+  categoryAmounts,
+  amountTone,
+  barPercent,
 } from "./budget-daily";
 
 const ex = (expense_date, amount_ils, category = "food", id = `${expense_date}-${amount_ils}-${category}`) => ({ id, expense_date, amount_ils, category });
@@ -55,8 +58,16 @@ describe("cities", () => {
     expect(primaryCity("")).toBeNull();
     expect(primaryCity(null)).toBeNull();
   });
-  test("tripCities in date order without duplicates", () => {
-    expect(tripCities({ "2026-11-19": "Tokyo → Kyoto", "2026-11-17": "Tokyo", "2026-11-18": "Tokyo", "2026-11-20": "Kyoto", "2026-11-21": null })).toEqual(["Tokyo", "Kyoto"]);
+  test("extractCity: text before ' — ', last city of a transit day", () => {
+    expect(extractCity("Tokyo — Meiji Jingu, Harajuku, Shibuya")).toBe("Tokyo");
+    expect(extractCity("Kawaguchiko → Kyoto — Fushimi Inari")).toBe("Kyoto");
+    expect(extractCity("Kawaguchiko → Kyoto")).toBe("Kyoto");
+    expect(extractCity("Osaka – Dotonbori")).toBe("Osaka");
+    expect(extractCity("Kyoto")).toBe("Kyoto");
+    // A hyphen inside a name is not a title separator.
+    expect(extractCity("Ise-Shima")).toBe("Ise-Shima");
+    expect(extractCity("  ")).toBeNull();
+    expect(extractCity(null)).toBeNull();
   });
 });
 
@@ -151,7 +162,7 @@ describe("buildDayRows", () => {
     ex("2026-11-25", 999, "accommodation"), // future
     ex("2026-10-01", 5000, "transport"), // prepaid
   ];
-  const base = { expenses, start: "2026-11-17", end: "2026-11-30", today: "2026-11-20", cityByDate, range: "all", category: null };
+  const base = { expenses, start: "2026-11-17", end: "2026-11-30", today: "2026-11-20", cityByDate };
 
   test("start..today, newest first, future omitted, empty days kept", () => {
     const rows = buildDayRows(base);
@@ -163,26 +174,19 @@ describe("buildDayRows", () => {
     expect(rows[3].byCategory).toEqual({ food: 100, transport: 50 });
     expect(rows[1]).toMatchObject({ cityLabel: "Kawaguchiko → Kyoto", city: "Kyoto" });
   });
-  test("week = last 7 days up to today", () => {
-    const rows = buildDayRows({ ...base, today: "2026-11-29", range: "week" });
-    expect(rows[0].date).toBe("2026-11-29");
-    expect(rows.at(-1).date).toBe("2026-11-23");
-    expect(rows).toHaveLength(7);
-  });
-  test("category filter", () => {
-    const rows = buildDayRows({ ...base, category: "transport" });
-    expect(rows.find((r) => r.date === "2026-11-17").total).toBe(50);
-    expect(rows.find((r) => r.date === "2026-11-20").total).toBe(0);
+  test("full day titles are reduced to the city", () => {
+    const rows = buildDayRows({ ...base, cityByDate: { "2026-11-17": "Tokyo — Meiji Jingu, Harajuku", "2026-11-19": "Kawaguchiko → Kyoto — Fushimi Inari" } });
+    expect(rows.find((r) => r.date === "2026-11-17")).toMatchObject({ city: "Tokyo", cityLabel: "Tokyo — Meiji Jingu, Harajuku" });
+    expect(rows.find((r) => r.date === "2026-11-19").city).toBe("Kyoto");
+    expect(rows.find((r) => r.date === "2026-11-18")).toMatchObject({ city: null, cityLabel: null });
   });
   test("after the trip all days, before the trip none", () => {
     expect(buildDayRows({ ...base, today: "2026-12-05" })).toHaveLength(14);
     expect(buildDayRows({ ...base, today: "2026-12-05" })[0].isToday).toBe(false);
     expect(buildDayRows({ ...base, today: "2026-11-01" })).toEqual([]);
   });
-  test("city filter, breakdown and bar scale", () => {
+  test("city breakdown and bar scale", () => {
     const rows = buildDayRows(base);
-    expect(filterRowsByCity(rows, "Kyoto").map((r) => r.date)).toEqual(["2026-11-20", "2026-11-19"]);
-    expect(filterRowsByCity(rows, null)).toHaveLength(4);
     expect(cityBreakdown(rows)).toEqual([
       { city: "Tokyo", days: 2, total: 150, average: 75 },
       { city: "Kyoto", days: 2, total: 340, average: 170 },
@@ -195,5 +199,40 @@ describe("buildDayRows", () => {
 describe("categoriesPresent", () => {
   test("known order first, extras after, zeros ignored", () => {
     expect(categoriesPresent([{ zzz: 1, transport: 2 }, { food: 1, shopping: 0 }], ["food", "shopping", "transport"])).toEqual(["food", "transport", "zzz"]);
+  });
+});
+
+describe("categoryTotals / categoryAmounts", () => {
+  const list = [ex("2026-11-17", 100), ex("2026-11-18", 300, "transport"), ex("2026-11-18", 50), ex("2026-11-19", 150, "shopping"), ex("2026-11-19", 0, "other")];
+  test("largest first, counts, zeros dropped", () => {
+    expect(categoryTotals(list, ["food", "attraction", "transport", "shopping", "other"])).toEqual([
+      { category: "transport", total: 300, count: 1 },
+      { category: "food", total: 150, count: 2 },
+      { category: "shopping", total: 150, count: 1 },
+    ]);
+  });
+  test("ties fall back to the known order", () => {
+    const t = categoryTotals([ex("2026-11-17", 5, "shopping"), ex("2026-11-17", 5, "food")], ["food", "shopping"]);
+    expect(t.map((x) => x.category)).toEqual(["food", "shopping"]);
+  });
+  test("amounts per category", () => {
+    expect(categoryAmounts(list)).toEqual({ food: 150, transport: 300, shopping: 150, other: 0 });
+  });
+});
+
+describe("amountTone / barPercent", () => {
+  test("over only when above the allowance", () => {
+    expect(amountTone(100, 100)).toBe("ok");
+    expect(amountTone(100.5, 100)).toBe("over");
+    expect(amountTone(10, -5)).toBe("over");
+    expect(amountTone(0, -5)).toBe("over");
+    expect(amountTone(100, null)).toBeNull();
+  });
+  test("bar widths", () => {
+    expect(barPercent(50, 200)).toBe(25);
+    expect(barPercent(1, 1000)).toBe(2);
+    expect(barPercent(0, 100)).toBe(0);
+    expect(barPercent(10, 0)).toBe(0);
+    expect(barPercent(300, 200)).toBe(100);
   });
 });
