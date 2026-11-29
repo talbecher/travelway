@@ -19,6 +19,11 @@ import {
   categoryAmounts,
   amountTone,
   barPercent,
+  buildTripDays,
+  isRealCityDay,
+  computeOutlook,
+  dayTone,
+  compactAmount,
 } from "./budget-daily";
 
 const ex = (expense_date, amount_ils, category = "food", id = `${expense_date}-${amount_ils}-${category}`) => ({ id, expense_date, amount_ils, category });
@@ -234,5 +239,114 @@ describe("amountTone / barPercent", () => {
     expect(barPercent(0, 100)).toBe(0);
     expect(barPercent(10, 0)).toBe(0);
     expect(barPercent(300, 200)).toBe(100);
+  });
+});
+
+describe("buildTripDays / isRealCityDay", () => {
+  const cityByDate = { "2026-11-17": "יפן", "2026-11-18": "Tokyo — Meiji Jingu", "2026-11-19": "טיסה ליפן", "2026-11-20": "Kyoto" };
+  const base = {
+    expenses: [ex("2026-11-18", 100), ex("2026-11-21", 50, "accommodation")],
+    start: "2026-11-17",
+    end: "2026-11-21",
+    today: "2026-11-19",
+    cityByDate,
+    country: "יפן",
+    flightDates: new Set(["2026-11-17", "2026-11-20"]),
+  };
+  test("all trip days with future flags and flight days", () => {
+    const d = buildTripDays(base);
+    expect(d.map((x) => x.date)).toEqual(["2026-11-17", "2026-11-18", "2026-11-19", "2026-11-20", "2026-11-21"]);
+    expect(d.map((x) => x.isFuture)).toEqual([false, false, false, true, true]);
+    expect(d[2].isToday).toBe(true);
+    expect(d[4].total).toBe(50);
+    expect(d[0].isFlight).toBe(true);
+  });
+  test("country-only, flight-word and empty flight days are not city days", () => {
+    const d = buildTripDays(base);
+    expect(d.map((x) => x.city)).toEqual([null, "Tokyo", null, null, null]);
+    expect(cityBreakdown(d.filter((x) => !x.isFuture))).toEqual([{ city: "Tokyo", days: 1, total: 100, average: 100 }]);
+  });
+  test("a flight day with spending in a real city still counts", () => {
+    expect(isRealCityDay({ label: "Kyoto", city: "Kyoto", isFlight: true, total: 30 })).toBe(true);
+    expect(isRealCityDay({ label: "Kyoto", city: "Kyoto", isFlight: true, total: 0 })).toBe(false);
+    expect(isRealCityDay({ label: "Japan", city: "Japan", country: " japan " })).toBe(false);
+    expect(isRealCityDay({ label: null, city: null })).toBe(false);
+  });
+  test("buildDayRows is the passed part, newest first", () => {
+    expect(buildDayRows(base).map((r) => r.date)).toEqual(["2026-11-19", "2026-11-18", "2026-11-17"]);
+  });
+});
+
+describe("computeOutlook", () => {
+  const start = "2026-11-17";
+  const end = "2026-12-01"; // 15 days
+  // 13 days passed incl. today (11-29), 3 left incl. today.
+  const expenses = [
+    ex("2026-09-01", 10000, "transport"), // prepaid
+    ex("2026-11-17", 12000),
+    ex("2026-11-29", 1000), // today
+    ex("2026-11-30", 500, "accommodation"), // upcoming, not in the average
+  ];
+  const o = computeOutlook({ expenses, start, end, today: "2026-11-29", budget: 30000 });
+
+  test("today, allowance and remaining", () => {
+    expect(o.todaySpent).toBe(1000);
+    // (30000 − (23500 − 1000)) / 3 = 2500
+    expect(o.allowedPerDay).toBeCloseTo(2500);
+    expect(o.remainingToday).toBeCloseTo(1500);
+  });
+  test("projection, gap and save per day", () => {
+    const avg = 13000 / 13; // 1000
+    expect(o.pace.average).toBeCloseTo(avg);
+    // 23500 + max(0, 1000 − 1000) + 1000 × 2 = 25500
+    expect(o.projected).toBeCloseTo(25500);
+    expect(o.gap).toBeCloseTo(-4500);
+    expect(o.savePerDay).toBeNull();
+    expect(o.spentPct).toBeCloseTo(23500 / 30000);
+    expect(o.timePct).toBeCloseTo(13 / 15);
+    expect(o.tripDays).toBe(15);
+  });
+  test("over budget: save per day = gap / days left incl. today", () => {
+    const x = computeOutlook({ expenses, start, end, today: "2026-11-29", budget: 24000 });
+    expect(x.gap).toBeCloseTo(1500);
+    expect(x.savePerDay).toBeCloseTo(500);
+    // (24000 − 22500) / 3 = 500, spent 1000 → over by 500
+    expect(x.remainingToday).toBeCloseTo(-500);
+  });
+  test("nothing spent yet today: the rest of today's average is projected", () => {
+    const x = computeOutlook({ expenses: expenses.filter((e) => e.expense_date !== "2026-11-29"), start, end, today: "2026-11-29", budget: 30000 });
+    const avg = 12000 / 13;
+    expect(x.todaySpent).toBe(0);
+    expect(x.projected).toBeCloseTo(22500 + avg + avg * 2);
+  });
+  test("before and after the trip, and without budget", () => {
+    const before = computeOutlook({ expenses, start, end, today: "2026-11-01", budget: 30000 });
+    expect(before).toMatchObject({ projected: null, gap: null, allowedPerDay: null, todaySpent: 0, timePct: 0 });
+    const after = computeOutlook({ expenses, start, end, today: "2026-12-10", budget: 30000 });
+    expect(after).toMatchObject({ projected: 23500, gap: -6500, savePerDay: null, allowedPerDay: null, timePct: 1 });
+    const none = computeOutlook({ expenses, start, end, today: "2026-11-29", budget: 0 });
+    expect(none).toMatchObject({ allowedPerDay: null, gap: null, spentPct: null });
+    expect(none.projected).toBeCloseTo(25500);
+  });
+});
+
+describe("dayTone / compactAmount", () => {
+  test("tones", () => {
+    expect(dayTone(100, 100, false)).toBe("good");
+    expect(dayTone(115, 100, false)).toBe("warn");
+    expect(dayTone(116, 100, false)).toBe("over");
+    expect(dayTone(0, 100, false)).toBe("neutral");
+    expect(dayTone(500, 100, true)).toBe("future");
+    expect(dayTone(50, null, false)).toBe("neutral");
+    expect(dayTone(50, -10, false)).toBe("over");
+  });
+  test("compact amounts", () => {
+    expect(compactAmount(0)).toBe("0");
+    expect(compactAmount(849.6)).toBe("850");
+    expect(compactAmount(1300)).toBe("1.3K");
+    expect(compactAmount(1000)).toBe("1K");
+    expect(compactAmount(12_600)).toBe("13K");
+    expect(compactAmount(1_250_000)).toBe("1.3M");
+    expect(compactAmount(-1300)).toBe("-1.3K");
   });
 });

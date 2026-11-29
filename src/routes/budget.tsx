@@ -1,10 +1,10 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useLayoutEffect, useRef, useState } from "react";
-import { Pencil, Plus, Settings, Trash2 } from "lucide-react";
+import { useState } from "react";
+import { Plus, Settings } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTrip, useExpenses, useSettings } from "@/hooks/use-trip";
-import { hebDate } from "@/lib/format";
+import { shortDayLabel } from "@/lib/budget-daily";
 import {
   formatMoney,
   useBaseCurrency,
@@ -45,28 +45,6 @@ type Expense = {
   expense_date: string;
 };
 
-/**
- * Height that fills the viewport below `ref` and above the bottom nav, so the
- * page itself does not scroll and the list scrolls inside its card.
- */
-function useFillHeight(ref: React.RefObject<HTMLElement | null>): number | null {
-  const [h, setH] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    const measure = () => {
-      const el = ref.current;
-      if (!el) return;
-      const top = el.getBoundingClientRect().top + window.scrollY;
-      const main = el.closest("main");
-      const pad = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
-      setH(Math.max(420, Math.floor(window.innerHeight - top - pad)));
-    };
-    measure();
-    window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [ref]);
-  return h;
-}
-
 function Budget() {
   const { data: trip } = useTrip();
   const { data: expenses = [], isLoading } = useExpenses();
@@ -74,8 +52,6 @@ function Budget() {
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
   const qc = useQueryClient();
-  const pageRef = useRef<HTMLDivElement>(null);
-  const fillHeight = useFillHeight(pageRef);
 
   const budget = Number(trip?.total_budget_ils ?? 0);
 
@@ -93,11 +69,7 @@ function Budget() {
   </div>;
 
   return (
-    <div
-      ref={pageRef}
-      className="budget-page pt-2 pb-2 flex flex-col gap-3 min-h-0"
-      style={{ height: fillHeight ?? "calc(100dvh - 140px)" }}
-    >
+    <div className="budget-page pt-2 pb-2 flex flex-col gap-3">
       <header className="flex items-center justify-between gap-2 shrink-0">
         <h1>תקציב</h1>
         <div className="flex items-center gap-2">
@@ -118,15 +90,11 @@ function Budget() {
         expenses={expenses as Expense[]}
         startDate={trip?.start_date}
         endDate={trip?.end_date}
+        country={trip?.destination_country}
         budget={budget}
         currency={base}
         renderExpense={(e) => (
-          <ExpenseRow
-            expense={e}
-            currency={base}
-            onEdit={() => setEditExpense(e)}
-            onDelete={() => { if (confirm("למחוק הוצאה?")) del.mutate(e.id); }}
-          />
+          <ExpenseRow expense={e} currency={base} onEdit={() => setEditExpense(e)} />
         )}
         empty={
           <EmptyState
@@ -152,47 +120,52 @@ function Budget() {
 
       {/* Opens on top of the overview's detail sheet, which stays open behind it. */}
       <BottomSheet open={!!editExpense} onOpenChange={(o) => !o && setEditExpense(null)} title="ערוך הוצאה">
-        {editExpense && <EditExpenseForm expense={editExpense} onDone={() => setEditExpense(null)} />}
+        {editExpense && (
+          <EditExpenseForm
+            expense={editExpense}
+            onDone={() => setEditExpense(null)}
+            deleting={del.isPending}
+            onDelete={() => {
+              if (!confirm("למחוק הוצאה?")) return;
+              del.mutate(editExpense.id, { onSuccess: () => setEditExpense(null) });
+            }}
+          />
+        )}
       </BottomSheet>
     </div>
   );
 }
 
-/** One expense with its edit and delete actions (the page's original row markup). */
-function ExpenseRow({ expense: e, currency, onEdit, onDelete }: {
-  expense: Expense;
-  currency: string;
-  onEdit: () => void;
-  onDelete: () => void;
-}) {
+/** Compact expense row (≤60px). Tapping it opens the existing edit sheet, which also holds delete. */
+function ExpenseRow({ expense: e, currency, onEdit }: { expense: Expense; currency: string; onEdit: () => void }) {
   const foreign = e.amount_foreign != null && !!e.foreign_currency;
+  const meta = [shortDayLabel(e.expense_date), CATEGORY_LABELS[e.category] ?? e.category];
   return (
-    <div className="budget-expense p-3 flex items-center gap-3">
-      <div className="budget-expense-description flex-1 min-w-0">
-        <div className="text-sm truncate"><bdi>{e.description || CATEGORY_LABELS[e.category]}</bdi></div>
-        <div className="text-xs text-muted-foreground">
-          {hebDate(e.expense_date)}{e.location_name ? ` · ${e.location_name}` : ""}
-        </div>
-      </div>
-      <div className="budget-expense-money tabular-nums text-sm">
-        {foreign && <div className="budget-original"><bdi>{formatMoney(e.amount_foreign, e.foreign_currency)}</bdi></div>}
-        <div className={foreign ? "budget-converted text-xs text-muted-foreground" : ""}><bdi>{formatMoney(e.amount_ils, currency)}</bdi></div>
-      </div>
-      <div className="budget-expense-actions flex gap-1">
-        <button onClick={onEdit} aria-label="ערוך"
-          className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
-          <Pencil size={14} />
-        </button>
-        <button onClick={onDelete} aria-label="מחק"
-          className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0 text-[color:var(--accent-2)]">
-          <Trash2 size={14} />
-        </button>
-      </div>
-    </div>
+    <button
+      type="button"
+      onClick={onEdit}
+      aria-label={`עריכת הוצאה: ${e.description || CATEGORY_LABELS[e.category] || ""}, ${formatMoney(e.amount_ils, currency)}`}
+      className="w-full min-h-[52px] max-h-[60px] px-3 py-1.5 grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 text-right"
+    >
+      <span className="min-w-0">
+        <span className="block text-sm truncate"><bdi>{e.description || CATEGORY_LABELS[e.category]}</bdi></span>
+        <span className="block text-xs text-muted-foreground truncate">
+          {meta.join(" · ")}
+          {foreign && <> · <bdi>{formatMoney(e.amount_foreign, e.foreign_currency)}</bdi></>}
+        </span>
+      </span>
+      <span className="text-sm font-semibold tabular-nums"><bdi>{formatMoney(e.amount_ils, currency)}</bdi></span>
+    </button>
   );
 }
 
-function EditExpenseForm({ expense, onDone }: { expense: Expense; onDone: () => void }) {
+function EditExpenseForm({ expense, onDone, onDelete, deleting = false }: {
+  expense: Expense;
+  onDone: () => void;
+  /** Delete button in the footer; uses the page's existing delete mutation. */
+  onDelete?: () => void;
+  deleting?: boolean;
+}) {
   const qc = useQueryClient();
   const base = useBaseCurrency();
   const tripTarget = useTargetCurrency();
@@ -287,10 +260,18 @@ function EditExpenseForm({ expense, onDone }: { expense: Expense; onDone: () => 
         <div className="mt-1"><DateField value={date} onChange={setDate} /></div>
       </div>
       <BottomSheetFooter>
-        <button type="submit" form="edit-expense-form" disabled={save.isPending}
-          className="w-full h-12 rounded-lg bg-[color:var(--accent)] text-white font-medium disabled:opacity-50">
-          {save.isPending ? "שומר..." : "שמור"}
-        </button>
+        <div className="flex gap-2">
+          {onDelete && (
+            <button type="button" onClick={onDelete} disabled={deleting || save.isPending}
+              className="h-12 shrink-0 rounded-lg border border-border px-4 font-medium text-[color:var(--accent-2)] disabled:opacity-50">
+              {deleting ? "מוחק..." : "מחק"}
+            </button>
+          )}
+          <button type="submit" form="edit-expense-form" disabled={save.isPending || deleting}
+            className="flex-1 h-12 rounded-lg bg-[color:var(--accent)] text-white font-medium disabled:opacity-50">
+            {save.isPending ? "שומר..." : "שמור"}
+          </button>
+        </div>
       </BottomSheetFooter>
     </form>
   );

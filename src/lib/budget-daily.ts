@@ -215,33 +215,62 @@ export type DayRow<T extends DailyExpenseInput = DailyExpenseInput> = {
   items: T[];
 };
 
+export type TripDay<T extends DailyExpenseInput = DailyExpenseInput> = DayRow<T> & {
+  isFuture: boolean;
+  /** The itinerary has a flight that day. */
+  isFlight: boolean;
+};
+
+/** Words that mark a travel day rather than a place. */
+const FLIGHT_WORDS = /טיסה|טסים|✈|flight|airport|נמל התעופה|נתב"?ג/i;
+
 /**
- * One row per trip day from the start until today (or the last day after the
- * trip), newest first. Future days are omitted; empty days are kept.
+ * Whether a day counts under a city. Not when the "city" is just the
+ * destination country (e.g. "יפן" on the flight day), when the label talks
+ * about a flight, or when it is a flight day with nothing spent.
  */
-export function buildDayRows<T extends DailyExpenseInput>(args: {
+export function isRealCityDay(args: {
+  label: string | null;
+  city: string | null;
+  country?: string | null;
+  isFlight?: boolean;
+  total?: number;
+}): boolean {
+  if (!args.city) return false;
+  const norm = (x: string) => x.trim().toLowerCase();
+  if (args.country && norm(args.city) === norm(args.country)) return false;
+  if (args.label && FLIGHT_WORDS.test(args.label)) return false;
+  if (args.isFlight && !((args.total ?? 0) > 0)) return false;
+  return true;
+}
+
+/**
+ * Every trip day from start to end, in date order, with that day's expenses.
+ * `city` is null for days that are not a real city day (see isRealCityDay).
+ */
+export function buildTripDays<T extends DailyExpenseInput>(args: {
   expenses: T[];
   start: string | null | undefined;
   end: string | null | undefined;
   today: string;
   cityByDate: Record<string, string | null | undefined>;
-}): DayRow<T>[] {
+  flightDates?: ReadonlySet<string>;
+  country?: string | null;
+}): TripDay<T>[] {
   const span = tripSpan(args.start, args.end);
   const t = isoToDayNum(args.today);
-  if (!span || t == null || t < span.s) return [];
-  const last = Math.min(span.e, t);
-  const first = span.s;
+  if (!span) return [];
   const byDate = new Map<string, T[]>();
   for (const x of args.expenses) {
     const key = isoToDayNum(x.expense_date);
-    if (key == null || key < first || key > last) continue;
+    if (key == null || key < span.s || key > span.e) continue;
     const iso = dayNumToIso(key);
     const list = byDate.get(iso);
     if (list) list.push(x);
     else byDate.set(iso, [x]);
   }
-  const rows: DayRow<T>[] = [];
-  for (let n = last; n >= first; n--) {
+  const days: TripDay<T>[] = [];
+  for (let n = span.s; n <= span.e; n++) {
     const date = dayNumToIso(n);
     const items = byDate.get(date) ?? [];
     const byCategory: Record<string, number> = {};
@@ -252,18 +281,33 @@ export function buildDayRows<T extends DailyExpenseInput>(args: {
       byCategory[x.category] = (byCategory[x.category] ?? 0) + a;
     }
     const label = args.cityByDate[date]?.trim() || null;
-    rows.push({
+    const isFlight = args.flightDates?.has(date) ?? false;
+    const city = extractCity(label);
+    days.push({
       date,
       dayNumber: n - span.s + 1,
       cityLabel: label,
-      city: extractCity(label),
+      city: isRealCityDay({ label, city, country: args.country, isFlight, total }) ? city : null,
       isToday: n === t,
+      isFuture: t == null || n > t,
+      isFlight,
       total,
       byCategory,
       items,
     });
   }
-  return rows;
+  return days;
+}
+
+/**
+ * One row per trip day from the start until today (or the last day after the
+ * trip), newest first. Future days are omitted; empty days are kept.
+ */
+export function buildDayRows<T extends DailyExpenseInput>(args: Parameters<typeof buildTripDays<T>>[0]): DayRow<T>[] {
+  return buildTripDays(args)
+    .filter((d) => !d.isFuture)
+    .reverse()
+    .map(({ isFuture: _f, isFlight: _fl, ...row }) => row);
 }
 
 export type CityStat = { city: string; days: number; total: number; average: number };
@@ -333,4 +377,91 @@ export function amountTone(amount: number, allowed: number | null): "ok" | "over
 export function barPercent(amount: number, max: number): number {
   if (!(amount > 0) || !(max > 0)) return 0;
   return Math.max(2, Math.min(100, (amount / max) * 100));
+}
+
+// ---------------------------------------------------------------- outlook
+
+export type Outlook = {
+  /** Spent today (expenses dated today). */
+  todaySpent: number;
+  /**
+   * Today's allowance, fixed for the whole day:
+   * (budget − everything spent except today) ÷ days left including today.
+   * Null without a budget or outside the trip.
+   */
+  allowedPerDay: number | null;
+  /** allowedPerDay − todaySpent; negative = over by that much. */
+  remainingToday: number | null;
+  /** totalSpent + max(0, avg − todaySpent) + avg × days after today. Null before the trip. */
+  projected: number | null;
+  /** projected − budget. */
+  gap: number | null;
+  /** gap ÷ days left including today, only when over. */
+  savePerDay: number | null;
+  /** totalSpent ÷ budget. */
+  spentPct: number | null;
+  /** Days passed including today ÷ trip days. */
+  timePct: number | null;
+  tripDays: number;
+};
+
+export function computeOutlook(args: {
+  expenses: DailyExpenseInput[];
+  start: string | null | undefined;
+  end: string | null | undefined;
+  today: string;
+  budget: number;
+}): Outlook & { pace: Pace } {
+  const pace = computePace(args);
+  const span = tripSpan(args.start, args.end);
+  const t = isoToDayNum(args.today);
+  const tripDays = span?.length ?? 0;
+  const during = pace.phase === "during";
+  let todaySpent = 0;
+  if (during) for (const x of args.expenses) if (isoToDayNum(x.expense_date) === t) todaySpent += amountOf(x);
+  const hasBudget = args.budget > 0;
+  const allowedPerDay = hasBudget && during && pace.daysLeft > 0 ? (args.budget - (pace.totalSpent - todaySpent)) / pace.daysLeft : null;
+  const remainingToday = allowedPerDay != null ? allowedPerDay - todaySpent : null;
+  let projected: number | null = null;
+  if (pace.phase === "after") projected = pace.totalSpent;
+  else if (during && pace.average != null) {
+    projected = pace.totalSpent + Math.max(0, pace.average - todaySpent) + pace.average * Math.max(0, pace.daysLeft - 1);
+  }
+  const gap = hasBudget && projected != null ? projected - args.budget : null;
+  const savePerDay = gap != null && gap > 0 && during && pace.daysLeft > 0 ? gap / pace.daysLeft : null;
+  return {
+    pace,
+    todaySpent,
+    allowedPerDay,
+    remainingToday,
+    projected,
+    gap,
+    savePerDay,
+    spentPct: hasBudget ? pace.totalSpent / args.budget : null,
+    timePct: tripDays > 0 && pace.phase !== "unknown" ? pace.passedDays / tripDays : null,
+    tripDays,
+  };
+}
+
+export type DayTone = "good" | "warn" | "over" | "future" | "neutral";
+
+/** Calendar colour: future grey; passed day without spending neutral; else against the allowance (+15% = warn). */
+export function dayTone(total: number, allowed: number | null, isFuture: boolean): DayTone {
+  if (isFuture) return "future";
+  if (!(total > 0) || allowed == null) return "neutral";
+  const a = Math.max(0, allowed);
+  if (total <= a) return "good";
+  if (a > 0 && total / a <= PACE_WARN_RATIO + 1e-9) return "warn";
+  return "over";
+}
+
+/** Short amount for calendar cells: 850, 1.3K, 13K, 1.2M. */
+export function compactAmount(n: number): string {
+  const v = Math.round(Math.abs(n));
+  const sign = n < 0 && v > 0 ? "-" : "";
+  const fmt = (x: number) => (Math.round(x * 10) / 10).toString();
+  if (v < 1000) return `${sign}${v}`;
+  if (v < 10_000) return `${sign}${fmt(v / 1000)}K`;
+  if (v < 1_000_000) return `${sign}${Math.round(v / 1000)}K`;
+  return `${sign}${fmt(v / 1_000_000)}M`;
 }
