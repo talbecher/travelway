@@ -12,26 +12,7 @@ export type DailyExpenseInput = {
   amount_ils: number | string;
 };
 
-export type DayBucket = {
-  date: string;
-  /** 1-based day of the range. */
-  dayNumber: number;
-  total: number;
-  byCategory: Record<string, number>;
-  count: number;
-};
-
-export type DailyMetrics = {
-  /** Sum of the amounts inside the range. */
-  rangeTotal: number;
-  maxDay: DayBucket | null;
-  /** Range days up to and including `today`. */
-  passedDays: number;
-  /** Average over passed days; null before the range starts. */
-  average: number | null;
-};
-
-/** Hard cap so a bad date range can never render thousands of bars. */
+/** Hard cap so a bad date range can never produce thousands of rows. */
 export const MAX_RANGE_DAYS = 400;
 
 const ISO_RE = /^(\d{4})-(\d{2})-(\d{2})/;
@@ -65,120 +46,264 @@ export function dayNumToIso(n: number): string {
   return `${String(y).padStart(4, "0")}-${String(m).padStart(2, "0")}-${String(d).padStart(2, "0")}`;
 }
 
-/** "2026-11-28" -> "28.11" */
+/** "2026-11-28" -> "28.11", "2026-01-05" -> "05.01" */
 export function shortDayLabel(iso: string): string {
   const m = ISO_RE.exec(iso);
-  return m ? `${Number(m[3])}.${Number(m[2])}` : iso;
+  return m ? `${m[3]}.${m[2]}` : iso;
+}
+
+function amountOf(x: DailyExpenseInput): number {
+  const n = Number(x.amount_ils);
+  return Number.isFinite(n) ? n : 0;
+}
+
+/** Trip date span as day numbers; null when the dates are missing or inverted. */
+export function tripSpan(start: string | null | undefined, end: string | null | undefined): { s: number; e: number; length: number } | null {
+  const s = isoToDayNum(start);
+  const e0 = isoToDayNum(end);
+  if (s == null || e0 == null || e0 < s) return null;
+  const e = Math.min(e0, s + MAX_RANGE_DAYS - 1);
+  return { s, e, length: e - s + 1 };
+}
+
+function inSpan(iso: string, span: { s: number; e: number } | null): boolean {
+  const n = isoToDayNum(iso);
+  return span != null && n != null && n >= span.s && n <= span.e;
+}
+
+// ---------------------------------------------------------------- cities
+
+const CITY_SPLIT = /\s*(?:→|->|⟶|⇒|←|<-)\s*/;
+
+/** "Kawaguchiko → Kyoto" -> ["Kawaguchiko", "Kyoto"] */
+export function splitCities(label: string | null | undefined): string[] {
+  return (label ?? "").split(CITY_SPLIT).map((c) => c.trim()).filter(Boolean);
 }
 
 /**
- * The trip's date range when valid; otherwise the span of the expense dates.
- * Returns null when nothing usable exists.
+ * The city a day is counted under: the last city of a transit label (where the
+ * day ends). Arrows written as "←" are read in reverse, so the destination wins.
  */
-export function dailyRange(
+export function primaryCity(label: string | null | undefined): string | null {
+  const parts = splitCities(label);
+  if (parts.length === 0) return null;
+  return /←|<-/.test(label ?? "") ? parts[0] : parts[parts.length - 1];
+}
+
+// ---------------------------------------------------------------- pace
+
+export type PacePhase = "before" | "during" | "after" | "unknown";
+export type PaceStatus = "good" | "warn" | "over";
+
+export type Pace = {
+  phase: PacePhase;
+  /** Expenses dated inside the trip and on or before today (the average's numerator). */
+  inTripTotal: number;
+  /** Every expense, prepaid included. */
+  totalSpent: number;
+  /** Trip days up to and including today. */
+  passedDays: number;
+  /** Trip days from today (inclusive) to the end. */
+  daysLeft: number;
+  /** inTripTotal / passedDays; null before the trip. Expenses dated after today never count. */
+  average: number | null;
+  /** (budget − totalSpent) / daysLeft; null without budget or after the trip. */
+  allowed: number | null;
+  status: PaceStatus | null;
+};
+
+/** Over-pace tolerance before the status turns red. */
+export const PACE_WARN_RATIO = 1.15;
+
+export function paceStatus(average: number | null, allowed: number | null): PaceStatus | null {
+  if (average == null || allowed == null) return null;
+  if (allowed <= 0) return average > 0 ? "over" : "good";
+  if (average <= allowed) return "good";
+  // Epsilon keeps exactly +15% (115 vs 100) on the orange side despite float rounding.
+  if (average / allowed <= PACE_WARN_RATIO + 1e-9) return "warn";
+  return "over";
+}
+
+export function computePace(args: {
+  expenses: DailyExpenseInput[];
+  start: string | null | undefined;
+  end: string | null | undefined;
+  today: string;
+  budget: number;
+}): Pace {
+  const span = tripSpan(args.start, args.end);
+  const t = isoToDayNum(args.today);
+  let totalSpent = 0;
+  let inTripTotal = 0;
+  for (const x of args.expenses) {
+    const a = amountOf(x);
+    totalSpent += a;
+    const n = isoToDayNum(x.expense_date);
+    if (t != null && n != null && n <= t && inSpan(x.expense_date, span)) inTripTotal += a;
+  }
+  if (!span || t == null) {
+    return { phase: "unknown", inTripTotal, totalSpent, passedDays: 0, daysLeft: 0, average: null, allowed: null, status: null };
+  }
+  const phase: PacePhase = t < span.s ? "before" : t > span.e ? "after" : "during";
+  const passedDays = phase === "before" ? 0 : phase === "after" ? span.length : t - span.s + 1;
+  const daysLeft = phase === "before" ? span.length : phase === "after" ? 0 : span.e - t + 1;
+  const average = passedDays > 0 ? inTripTotal / passedDays : null;
+  const allowed = args.budget > 0 && daysLeft > 0 ? (args.budget - totalSpent) / daysLeft : null;
+  return { phase, inTripTotal, totalSpent, passedDays, daysLeft, average, allowed, status: paceStatus(average, allowed) };
+}
+
+// ---------------------------------------------------------------- prepaid
+
+export type PrepaidGroup = "beforeTrip" | "upcoming" | "afterTrip";
+
+/**
+ * Everything the average leaves out: expenses dated before the trip, after
+ * today (e.g. hotels booked for later days), or after the trip ended. Each
+ * group is sorted by date. Without trip dates nothing is prepaid.
+ */
+export function prepaidExpenses<T extends DailyExpenseInput>(
+  expenses: T[],
   start: string | null | undefined,
   end: string | null | undefined,
-  expenses: DailyExpenseInput[],
-): { from: string; to: string } | null {
-  const s = isoToDayNum(start);
-  const e = isoToDayNum(end);
-  if (s != null && e != null && s <= e) {
-    return { from: dayNumToIso(s), to: dayNumToIso(Math.min(e, s + MAX_RANGE_DAYS - 1)) };
-  }
-  let min: number | null = null;
-  let max: number | null = null;
-  for (const x of expenses) {
-    const n = isoToDayNum(x.expense_date);
-    if (n == null) continue;
-    if (min == null || n < min) min = n;
-    if (max == null || n > max) max = n;
-  }
-  if (min == null || max == null) return null;
-  return { from: dayNumToIso(min), to: dayNumToIso(Math.min(max, min + MAX_RANGE_DAYS - 1)) };
-}
-
-/** One bucket per day from `from` to `to` inclusive, empty days included. */
-export function buildDailyBuckets(expenses: DailyExpenseInput[], from: string, to: string): DayBucket[] {
-  const s = isoToDayNum(from);
-  const e = isoToDayNum(to);
-  if (s == null || e == null || e < s) return [];
-  const len = Math.min(e - s + 1, MAX_RANGE_DAYS);
-  const buckets: DayBucket[] = Array.from({ length: len }, (_, i) => ({
-    date: dayNumToIso(s + i),
-    dayNumber: i + 1,
-    total: 0,
-    byCategory: {},
-    count: 0,
-  }));
-  for (const x of expenses) {
-    const n = isoToDayNum(x.expense_date);
-    if (n == null) continue;
-    const i = n - s;
-    if (i < 0 || i >= len) continue;
-    const amount = Number(x.amount_ils);
-    if (!Number.isFinite(amount)) continue;
-    const b = buckets[i];
-    b.total += amount;
-    b.byCategory[x.category] = (b.byCategory[x.category] ?? 0) + amount;
-    b.count += 1;
-  }
-  return buckets;
-}
-
-/** Expenses that fall outside the charted range (e.g. flights booked months earlier). */
-export function outsideRange(expenses: DailyExpenseInput[], from: string, to: string): { count: number; total: number } {
-  const s = isoToDayNum(from);
-  const e = isoToDayNum(to);
-  let count = 0;
-  let total = 0;
-  for (const x of expenses) {
-    const n = isoToDayNum(x.expense_date);
-    if (n != null && s != null && e != null && n >= s && n <= e) continue;
-    count += 1;
-    const amount = Number(x.amount_ils);
-    if (Number.isFinite(amount)) total += amount;
-  }
-  return { count, total };
-}
-
-export function dailyMetrics(buckets: DayBucket[], today: string): DailyMetrics {
-  let rangeTotal = 0;
-  let maxDay: DayBucket | null = null;
-  let passedDays = 0;
-  let passedTotal = 0;
+  today: string,
+): { items: T[]; total: number; groups: Record<PrepaidGroup, T[]> } {
+  const span = tripSpan(start, end);
   const t = isoToDayNum(today);
-  for (const b of buckets) {
-    rangeTotal += b.total;
-    if (b.total > 0 && (!maxDay || b.total > maxDay.total)) maxDay = b;
-    const n = isoToDayNum(b.date);
-    if (t != null && n != null && n <= t) {
-      passedDays += 1;
-      passedTotal += b.total;
-    }
+  const groups: Record<PrepaidGroup, T[]> = { beforeTrip: [], upcoming: [], afterTrip: [] };
+  if (!span || t == null) return { items: [], total: 0, groups };
+  for (const x of expenses) {
+    const n = isoToDayNum(x.expense_date);
+    if (n == null || n < span.s) groups.beforeTrip.push(x);
+    else if (n > t) groups.upcoming.push(x);
+    else if (n > span.e) groups.afterTrip.push(x);
   }
-  return { rangeTotal, maxDay, passedDays, average: passedDays > 0 ? passedTotal / passedDays : null };
+  const byDate = (a: T, b: T) => (a.expense_date < b.expense_date ? -1 : a.expense_date > b.expense_date ? 1 : 0);
+  for (const g of Object.values(groups)) g.sort(byDate);
+  const items = [...groups.beforeTrip, ...groups.upcoming, ...groups.afterTrip];
+  return { items, total: items.reduce((s, x) => s + amountOf(x), 0), groups };
 }
+
+// ---------------------------------------------------------------- day rows
+
+export type DayRange = "week" | "all";
+
+export type DayFilters = {
+  range: DayRange;
+  city: string | null;
+  category: string | null;
+};
+
+export type DayRow<T extends DailyExpenseInput = DailyExpenseInput> = {
+  date: string;
+  /** 1-based day of the trip. */
+  dayNumber: number;
+  /** Raw itinerary label, e.g. "Kawaguchiko → Kyoto". */
+  cityLabel: string | null;
+  /** City the day is counted under (see primaryCity). */
+  city: string | null;
+  isToday: boolean;
+  /** Totals for the expenses that pass the category filter. */
+  total: number;
+  byCategory: Record<string, number>;
+  items: T[];
+};
 
 /**
- * Index window [start, end) of at most `size` days, ending at `today` when it
- * is inside the range, at the last day after the trip, at the first `size`
- * days before it.
+ * One row per trip day from the start until today (or the last day after the
+ * trip), newest first. Future days are omitted. The range and category filters
+ * apply; the city filter is applied separately by `filterRowsByCity` so the
+ * city breakdown can still list every city.
  */
-export function defaultWindow(buckets: DayBucket[], today: string, size = 14): { start: number; end: number } {
-  const len = buckets.length;
-  if (len <= size) return { start: 0, end: len };
-  const s = isoToDayNum(buckets[0].date)!;
-  const t = isoToDayNum(today);
-  const anchor = t == null ? len - 1 : Math.max(0, Math.min(len - 1, t - s));
-  const start = Math.max(0, Math.min(len - size, anchor - size + 1));
-  return { start, end: start + size };
+export function buildDayRows<T extends DailyExpenseInput>(args: {
+  expenses: T[];
+  start: string | null | undefined;
+  end: string | null | undefined;
+  today: string;
+  cityByDate: Record<string, string | null | undefined>;
+  range: DayRange;
+  category: string | null;
+}): DayRow<T>[] {
+  const span = tripSpan(args.start, args.end);
+  const t = isoToDayNum(args.today);
+  if (!span || t == null || t < span.s) return [];
+  const last = Math.min(span.e, t);
+  const first = args.range === "week" ? Math.max(span.s, last - 6) : span.s;
+  const byDate = new Map<string, T[]>();
+  for (const x of args.expenses) {
+    if (args.category && x.category !== args.category) continue;
+    const key = isoToDayNum(x.expense_date);
+    if (key == null || key < first || key > last) continue;
+    const iso = dayNumToIso(key);
+    const list = byDate.get(iso);
+    if (list) list.push(x);
+    else byDate.set(iso, [x]);
+  }
+  const rows: DayRow<T>[] = [];
+  for (let n = last; n >= first; n--) {
+    const date = dayNumToIso(n);
+    const items = byDate.get(date) ?? [];
+    const byCategory: Record<string, number> = {};
+    let total = 0;
+    for (const x of items) {
+      const a = amountOf(x);
+      total += a;
+      byCategory[x.category] = (byCategory[x.category] ?? 0) + a;
+    }
+    const label = args.cityByDate[date]?.trim() || null;
+    rows.push({
+      date,
+      dayNumber: n - span.s + 1,
+      cityLabel: label,
+      city: primaryCity(label),
+      isToday: n === t,
+      total,
+      byCategory,
+      items,
+    });
+  }
+  return rows;
 }
 
-/** Category keys present in the buckets, known order first, then extras. */
-export function categoriesInBuckets(buckets: DayBucket[], knownOrder: string[]): string[] {
+export function filterRowsByCity<T extends DailyExpenseInput>(rows: DayRow<T>[], city: string | null): DayRow<T>[] {
+  return city ? rows.filter((r) => r.city === city) : rows;
+}
+
+export type CityStat = { city: string; days: number; total: number; average: number };
+
+/** Per-city totals over the given rows, in trip order (first visit first). Days without a city are skipped. */
+export function cityBreakdown(rows: DayRow[]): CityStat[] {
+  const map = new Map<string, { days: number; total: number; firstDay: number }>();
+  for (const r of rows) {
+    if (!r.city) continue;
+    const s = map.get(r.city) ?? { days: 0, total: 0, firstDay: r.dayNumber };
+    s.days += 1;
+    s.total += r.total;
+    s.firstDay = Math.min(s.firstDay, r.dayNumber);
+    map.set(r.city, s);
+  }
+  return [...map.entries()]
+    .sort((a, b) => a[1].firstDay - b[1].firstDay)
+    .map(([city, s]) => ({ city, days: s.days, total: s.total, average: s.days > 0 ? s.total / s.days : 0 }));
+}
+
+/** Distinct trip cities from the itinerary labels, in trip order. */
+export function tripCities(cityByDate: Record<string, string | null | undefined>): string[] {
+  const seen: string[] = [];
+  for (const date of Object.keys(cityByDate).sort()) {
+    const c = primaryCity(cityByDate[date]);
+    if (c && !seen.includes(c)) seen.push(c);
+  }
+  return seen;
+}
+
+/** Category keys with a non-zero amount, known order first, then extras. */
+export function categoriesPresent(amounts: Record<string, number>[], knownOrder: string[]): string[] {
   const seen = new Set<string>();
-  for (const b of buckets) for (const [k, v] of Object.entries(b.byCategory)) if (v !== 0) seen.add(k);
-  const known = knownOrder.filter((k) => seen.has(k));
-  const extra = [...seen].filter((k) => !knownOrder.includes(k)).sort();
-  return [...known, ...extra];
+  for (const m of amounts) for (const [k, v] of Object.entries(m)) if (v !== 0) seen.add(k);
+  return [...knownOrder.filter((k) => seen.has(k)), ...[...seen].filter((k) => !knownOrder.includes(k)).sort()];
+}
+
+/** Largest day total in the rows — the 100% width of the bars. */
+export function maxDayTotal(rows: DayRow[]): number {
+  return rows.reduce((m, r) => Math.max(m, r.total), 0);
 }

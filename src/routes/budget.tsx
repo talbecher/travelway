@@ -24,7 +24,6 @@ import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { openQuickExpense } from "@/components/GlobalFab";
 import { DailySpendSection } from "@/components/budget/DailySpendSection";
-import { isoToDayNum, shortDayLabel } from "@/lib/budget-daily";
 
 export const Route = createFileRoute("/budget")({
   head: () => ({ meta: [
@@ -56,8 +55,6 @@ function Budget() {
   const [expanded, setExpanded] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
-  // Display-only day filter for the list below the daily chart.
-  const [dayFilter, setDayFilter] = useState<string | null>(null);
   const qc = useQueryClient();
 
   const byCat = useMemo(() => {
@@ -66,30 +63,15 @@ function Budget() {
     return map;
   }, [expenses]);
 
-  const listExpenses = useMemo(
-    () => (dayFilter ? expenses.filter((e) => e.expense_date === dayFilter) : expenses),
-    [expenses, dayFilter],
-  );
-
-  const listByCat = useMemo(() => {
-    if (!dayFilter) return byCat;
-    const map: Record<string, number> = {};
-    for (const e of listExpenses) map[e.category] = (map[e.category] ?? 0) + Number(e.amount_ils);
-    return map;
-  }, [byCat, listExpenses, dayFilter]);
-
   const expensesByCat = useMemo(() => {
     const map: Record<string, Expense[]> = {};
-    for (const e of listExpenses) (map[e.category] ||= []).push(e as Expense);
+    for (const e of expenses) (map[e.category] ||= []).push(e as Expense);
     return map;
-  }, [listExpenses]);
+  }, [expenses]);
 
   const totalSpent = expenses.reduce((s, e) => s + Number(e.amount_ils), 0);
   const budget = Number(trip?.total_budget_ils ?? 0);
   const remaining = budget - totalSpent;
-  const listTotal = dayFilter ? listExpenses.reduce((s, e) => s + Number(e.amount_ils), 0) : totalSpent;
-  const tripStartNum = isoToDayNum(trip?.start_date);
-  const filterDayNum = dayFilter != null && tripStartNum != null ? (isoToDayNum(dayFilter) ?? 0) - tripStartNum + 1 : null;
 
   const pieData = Object.entries(byCat).map(([k, v]) => ({ name: k, value: v }));
 
@@ -158,30 +140,13 @@ function Budget() {
         startDate={trip?.start_date}
         endDate={trip?.end_date}
         budget={budget}
-        totalSpent={totalSpent}
         currency={base}
-        selectedDate={dayFilter}
-        onSelect={setDayFilter}
       />
 
       <section className="space-y-2">
-        {dayFilter && (
-          <div className="flex items-center gap-2 flex-wrap">
-            <button
-              type="button"
-              onClick={() => setDayFilter(null)}
-              aria-label="ביטול סינון לפי יום"
-              className="min-h-11 rounded-full border border-[color:var(--accent)] bg-card px-4 text-sm font-medium inline-flex items-center gap-2"
-            >
-              <span>{filterDayNum != null && filterDayNum >= 1 ? `יום ${filterDayNum} · ` : ""}{shortDayLabel(dayFilter)}</span>
-              <span aria-hidden>✕</span>
-            </button>
-            <span className="text-xs text-muted-foreground tabular-nums"><bdi>{formatMoney(listTotal, base)}</bdi> · {listExpenses.length} הוצאות</span>
-          </div>
-        )}
-        {Object.keys(CATEGORY_LABELS).filter((k) => !dayFilter || (expensesByCat[k]?.length ?? 0) > 0).map((k) => {
-          const amount = listByCat[k] ?? 0;
-          const pct = listTotal > 0 ? (amount / listTotal) * 100 : 0;
+        {Object.keys(CATEGORY_LABELS).map((k) => {
+          const amount = byCat[k] ?? 0;
+          const pct = totalSpent > 0 ? (amount / totalSpent) * 100 : 0;
           const active = expanded === k;
           const items = expensesByCat[k] ?? [];
           return (
