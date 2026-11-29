@@ -1,8 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
-import { useMemo, useState } from "react";
-import { motion, AnimatePresence } from "framer-motion";
-import { Pencil, Plus, Settings, Trash2, ChevronDown } from "lucide-react";
-import { PieChart, Pie, Cell, ResponsiveContainer } from "recharts";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Pencil, Plus, Settings, Trash2 } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTrip, useExpenses, useSettings } from "@/hooks/use-trip";
@@ -15,15 +13,14 @@ import {
   conversionLabel,
   NO_RATE_MESSAGE,
 } from "@/lib/currency";
-import { CATEGORY_LABELS, CATEGORY_COLORS } from "@/lib/constants";
+import { CATEGORY_LABELS } from "@/lib/constants";
 import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
 import { DateField } from "@/components/DateField";
 import { EmptyState } from "@/components/EmptyState";
-import { CategoryIcon } from "@/components/CategoryIcon";
 import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { openQuickExpense } from "@/components/GlobalFab";
-import { DailySpendSection } from "@/components/budget/DailySpendSection";
+import { BudgetOverview } from "@/components/budget/BudgetOverview";
 
 export const Route = createFileRoute("/budget")({
   head: () => ({ meta: [
@@ -48,32 +45,39 @@ type Expense = {
   expense_date: string;
 };
 
+/**
+ * Height that fills the viewport below `ref` and above the bottom nav, so the
+ * page itself does not scroll and the list scrolls inside its card.
+ */
+function useFillHeight(ref: React.RefObject<HTMLElement | null>): number | null {
+  const [h, setH] = useState<number | null>(null);
+  useLayoutEffect(() => {
+    const measure = () => {
+      const el = ref.current;
+      if (!el) return;
+      const top = el.getBoundingClientRect().top + window.scrollY;
+      const main = el.closest("main");
+      const pad = main ? parseFloat(getComputedStyle(main).paddingBottom) || 0 : 0;
+      setH(Math.max(420, Math.floor(window.innerHeight - top - pad)));
+    };
+    measure();
+    window.addEventListener("resize", measure);
+    return () => window.removeEventListener("resize", measure);
+  }, [ref]);
+  return h;
+}
+
 function Budget() {
   const { data: trip } = useTrip();
   const { data: expenses = [], isLoading } = useExpenses();
   const base = useBaseCurrency();
-  const [expanded, setExpanded] = useState<string | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
   const qc = useQueryClient();
+  const pageRef = useRef<HTMLDivElement>(null);
+  const fillHeight = useFillHeight(pageRef);
 
-  const byCat = useMemo(() => {
-    const map: Record<string, number> = {};
-    for (const e of expenses) map[e.category] = (map[e.category] ?? 0) + Number(e.amount_ils);
-    return map;
-  }, [expenses]);
-
-  const expensesByCat = useMemo(() => {
-    const map: Record<string, Expense[]> = {};
-    for (const e of expenses) (map[e.category] ||= []).push(e as Expense);
-    return map;
-  }, [expenses]);
-
-  const totalSpent = expenses.reduce((s, e) => s + Number(e.amount_ils), 0);
   const budget = Number(trip?.total_budget_ils ?? 0);
-  const remaining = budget - totalSpent;
-
-  const pieData = Object.entries(byCat).map(([k, v]) => ({ name: k, value: v }));
 
   const del = useMutation({
     mutationFn: async (id: string) => {
@@ -89,154 +93,101 @@ function Budget() {
   </div>;
 
   return (
-    <div className="budget-page pt-2 space-y-5">
-      <header className="flex items-center justify-between gap-2">
+    <div
+      ref={pageRef}
+      className="budget-page pt-2 pb-2 flex flex-col gap-3 min-h-0"
+      style={{ height: fillHeight ?? "calc(100dvh - 140px)" }}
+    >
+      <header className="flex items-center justify-between gap-2 shrink-0">
         <h1>תקציב</h1>
         <div className="flex items-center gap-2">
-          {expenses.length > 0 && (
-            <button
-              onClick={() => openQuickExpense()}
-              className="h-10 min-h-0 rounded-full bg-[color:var(--accent)] px-3.5 text-sm font-medium text-white inline-flex items-center gap-1.5"
-            >
-              <Plus size={16} />
-              הוספת הוצאה
-            </button>
-          )}
-          <button onClick={() => setSettingsOpen(true)} aria-label="הגדרות תקציב" className="w-10 h-10 rounded-full border border-border flex items-center justify-center min-h-0">
-            <Settings size={16} />
+          <button onClick={() => setSettingsOpen(true)} aria-label="הגדרות תקציב" className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
+            <Settings size={18} />
+          </button>
+          <button
+            onClick={() => openQuickExpense()}
+            aria-label="הוספת הוצאה"
+            className="w-11 h-11 min-h-0 rounded-full bg-[color:var(--accent)] text-white flex items-center justify-center"
+          >
+            <Plus size={20} />
           </button>
         </div>
       </header>
 
-      <div className="budget-summary bg-card border border-border rounded-2xl p-4" data-over-budget={budget > 0 && remaining < 0}>
-        <div className="budget-chart relative h-52">
-          <ResponsiveContainer>
-            <PieChart>
-              <Pie data={pieData.length ? pieData : [{ name: "empty", value: 1 }]} dataKey="value" innerRadius={60} outerRadius={90} paddingAngle={2} stroke="none">
-                {(pieData.length ? pieData : [{ name: "empty", value: 1 }]).map((d, i) => (
-                  <Cell key={i} fill={pieData.length ? CATEGORY_COLORS[d.name] : "var(--border)"} />
-                ))}
-              </Pie>
-            </PieChart>
-          </ResponsiveContainer>
-          <div className="budget-balance absolute inset-0 flex flex-col items-center justify-center pointer-events-none">
-            <motion.div
-              key={remaining}
-              initial={{ opacity: 0, y: 4 }} animate={{ opacity: 1, y: 0 }}
-              className="text-3xl font-medium tabular-nums"
-            >{formatMoney(remaining, base)}</motion.div>
-            <div className="text-xs text-muted-foreground">נשאר</div>
-          </div>
-        </div>
-        <div className="budget-totals grid grid-cols-2 text-center gap-3 mt-2 text-sm">
-          <div><div className="text-muted-foreground text-xs">תקציב</div><div>{formatMoney(budget, base)}</div></div>
-          <div><div className="text-muted-foreground text-xs">הוצאנו</div><div>{formatMoney(totalSpent, base)}</div></div>
-        </div>
-        {budget > 0 && <progress className="budget-progress hidden" aria-label="הוצאות מתוך התקציב" max={budget} value={Math.min(budget, Math.max(0, totalSpent))} />}
-      </div>
-
-      <DailySpendSection
-        expenses={expenses}
+      <BudgetOverview
+        expenses={expenses as Expense[]}
         startDate={trip?.start_date}
         endDate={trip?.end_date}
         budget={budget}
         currency={base}
-      />
-
-      <section className="space-y-2">
-        {Object.keys(CATEGORY_LABELS).map((k) => {
-          const amount = byCat[k] ?? 0;
-          const pct = totalSpent > 0 ? (amount / totalSpent) * 100 : 0;
-          const active = expanded === k;
-          const items = expensesByCat[k] ?? [];
-          return (
-            <div key={k} data-category={k} className={`budget-category bg-card border rounded-2xl transition-colors ${active ? "border-[color:var(--accent)]" : "border-border"}`}>
+        renderExpense={(e) => (
+          <ExpenseRow
+            expense={e}
+            currency={base}
+            onEdit={() => setEditExpense(e)}
+            onDelete={() => { if (confirm("למחוק הוצאה?")) del.mutate(e.id); }}
+          />
+        )}
+        empty={
+          <EmptyState
+            variant="expenses"
+            title="אין הוצאות עדיין"
+            hint="הוסיפו את ההוצאה הראשונה של הטיול"
+            cta={
               <button
-                onClick={() => setExpanded(active ? null : k)}
-                className="w-full text-right p-3"
+                onClick={() => openQuickExpense()}
+                className="h-11 min-h-0 rounded-full bg-[color:var(--accent)] px-5 text-sm font-medium text-white inline-flex items-center gap-1.5"
               >
-                <div className="budget-category-heading flex items-center justify-between text-sm">
-                  <div className="budget-category-label flex items-center gap-2">
-                    <CategoryIcon category={k} size={28} />
-                    <span>{CATEGORY_LABELS[k]}</span>
-                  </div>
-                  <div className="budget-category-amount flex items-center gap-2 tabular-nums">
-                    <span>{formatMoney(amount, base)} · {Math.round(pct)}%</span>
-                    <ChevronDown size={14} className={`transition-transform ${active ? "rotate-180" : ""}`} />
-                  </div>
-                </div>
-                <div className="budget-category-bar h-1.5 bg-muted rounded-full mt-2 overflow-hidden">
-                  <div className="h-full rounded-full transition-[width] duration-500" style={{ width: `${pct}%`, background: CATEGORY_COLORS[k] }} />
-                </div>
+                <Plus size={16} />
+                הוספת הוצאה
               </button>
-              <AnimatePresence initial={false}>
-                {active && (
-                  <motion.div
-                    initial={{ height: 0, opacity: 0 }}
-                    animate={{ height: "auto", opacity: 1 }}
-                    exit={{ height: 0, opacity: 0 }}
-                    className="overflow-hidden"
-                  >
-                    <div className="border-t border-border divide-y divide-border">
-                      {items.length === 0 ? (
-                        <div className="p-3 text-xs text-muted-foreground">אין הוצאות</div>
-                      ) : items.map((e) => (
-                        <div key={e.id} className="budget-expense p-3 flex items-center gap-3">
-                          <div className="budget-expense-description flex-1 min-w-0">
-                            <div className="text-sm truncate"><bdi>{e.description || CATEGORY_LABELS[e.category]}</bdi></div>
-                            <div className="text-xs text-muted-foreground">
-                              {hebDate(e.expense_date)}{e.location_name ? ` · ${e.location_name}` : ""}
-                            </div>
-                          </div>
-                          <div className="budget-expense-money tabular-nums text-sm">
-                            {e.amount_foreign != null && e.foreign_currency && <div className="budget-original"><bdi>{formatMoney(e.amount_foreign, e.foreign_currency)}</bdi></div>}
-                            <div className={e.amount_foreign != null && e.foreign_currency ? "budget-converted text-xs text-muted-foreground" : ""}><bdi>{formatMoney(e.amount_ils, base)}</bdi></div>
-                          </div>
-                          <div className="budget-expense-actions flex gap-1">
-                            <button onClick={() => setEditExpense(e)} aria-label="ערוך"
-                              className="w-8 h-8 rounded-full border border-border flex items-center justify-center min-h-0">
-                              <Pencil size={13} />
-                            </button>
-                            <button onClick={() => { if (confirm("למחוק הוצאה?")) del.mutate(e.id); }} aria-label="מחק"
-                              className="w-8 h-8 rounded-full border border-border flex items-center justify-center min-h-0 text-[color:var(--accent-2)]">
-                              <Trash2 size={13} />
-                            </button>
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                  </motion.div>
-                )}
-              </AnimatePresence>
-            </div>
-          );
-        })}
-      </section>
-
-      {expenses.length === 0 && (
-        <EmptyState
-          variant="expenses"
-          title="אין הוצאות עדיין"
-          hint="הוסיפו את ההוצאה הראשונה של הטיול"
-          cta={
-            <button
-              onClick={() => openQuickExpense()}
-              className="h-11 min-h-0 rounded-full bg-[color:var(--accent)] px-5 text-sm font-medium text-white inline-flex items-center gap-1.5"
-            >
-              <Plus size={16} />
-              הוספת הוצאה
-            </button>
-          }
-        />
-      )}
+            }
+          />
+        }
+      />
 
       <BottomSheet open={settingsOpen} onOpenChange={setSettingsOpen} title="הגדרות תקציב">
         <BudgetSettings onDone={() => setSettingsOpen(false)} />
       </BottomSheet>
 
+      {/* Opens on top of the overview's detail sheet, which stays open behind it. */}
       <BottomSheet open={!!editExpense} onOpenChange={(o) => !o && setEditExpense(null)} title="ערוך הוצאה">
         {editExpense && <EditExpenseForm expense={editExpense} onDone={() => setEditExpense(null)} />}
       </BottomSheet>
+    </div>
+  );
+}
+
+/** One expense with its edit and delete actions (the page's original row markup). */
+function ExpenseRow({ expense: e, currency, onEdit, onDelete }: {
+  expense: Expense;
+  currency: string;
+  onEdit: () => void;
+  onDelete: () => void;
+}) {
+  const foreign = e.amount_foreign != null && !!e.foreign_currency;
+  return (
+    <div className="budget-expense p-3 flex items-center gap-3">
+      <div className="budget-expense-description flex-1 min-w-0">
+        <div className="text-sm truncate"><bdi>{e.description || CATEGORY_LABELS[e.category]}</bdi></div>
+        <div className="text-xs text-muted-foreground">
+          {hebDate(e.expense_date)}{e.location_name ? ` · ${e.location_name}` : ""}
+        </div>
+      </div>
+      <div className="budget-expense-money tabular-nums text-sm">
+        {foreign && <div className="budget-original"><bdi>{formatMoney(e.amount_foreign, e.foreign_currency)}</bdi></div>}
+        <div className={foreign ? "budget-converted text-xs text-muted-foreground" : ""}><bdi>{formatMoney(e.amount_ils, currency)}</bdi></div>
+      </div>
+      <div className="budget-expense-actions flex gap-1">
+        <button onClick={onEdit} aria-label="ערוך"
+          className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
+          <Pencil size={14} />
+        </button>
+        <button onClick={onDelete} aria-label="מחק"
+          className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0 text-[color:var(--accent-2)]">
+          <Trash2 size={14} />
+        </button>
+      </div>
     </div>
   );
 }
