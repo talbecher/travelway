@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { BottomSheet } from "@/components/BottomSheet";
@@ -10,6 +10,8 @@ import { useActiveTripId } from "@/hooks/use-active-trip";
 import { useDays, useRecs } from "@/hooks/use-trip";
 import { todayLocal } from "@/lib/format";
 import { useOnline } from "@/hooks/use-online";
+import { offerVisitExpense } from "@/components/MarkVisited";
+import { newVisitExpenseOffer } from "@/lib/visit-expense-offer";
 
 export type PlannedStop = {
   id: string;
@@ -87,6 +89,7 @@ export function HayinuKanSheet({
   const [busy, setBusy] = useState(false);
   const [plannedRecId, setPlannedRecId] = useState<string | null>(null);
   const [fromPlanned, setFromPlanned] = useState(false);
+  const visitOfferRef = useRef(newVisitExpenseOffer());
 
   const visitedIds = new Set((recs ?? []).filter((r) => r.status === "visited").map((r) => r.id));
   const isStopVisited = (s: PlannedStop) =>
@@ -127,6 +130,7 @@ export function HayinuKanSheet({
     setBusy(false);
     setPlannedRecId(null);
     setFromPlanned(false);
+    visitOfferRef.current = newVisitExpenseOffer();
   }
 
   function close() {
@@ -182,6 +186,11 @@ export function HayinuKanSheet({
     }
   }
 
+  // Rating saved or skipped: the shared once-per-visit expense offer.
+  function offerExpense() {
+    if (savedRecId) offerVisitExpense(visitOfferRef.current, { name: name.trim(), recId: savedRecId });
+  }
+
   async function saveRating() {
     if (!savedRecId) return;
     setBusy(true);
@@ -194,6 +203,7 @@ export function HayinuKanSheet({
       qc.invalidateQueries({ queryKey: ["recs", tripId] });
       qc.invalidateQueries({ queryKey: ["linked-recs"] });
       setStep("done");
+      offerExpense();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה בשמירה");
     } finally {
@@ -440,7 +450,10 @@ export function HayinuKanSheet({
               </button>
               <button
                 type="button"
-                onClick={() => setStep("done")}
+                onClick={() => {
+                  setStep("done");
+                  offerExpense();
+                }}
                 className="w-full h-11 rounded-xl border border-border bg-card text-foreground text-[15px] font-medium"
               >
                 דלג

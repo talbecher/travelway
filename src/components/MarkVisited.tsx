@@ -4,7 +4,9 @@ import { toast } from "sonner";
 import { MapPin } from "lucide-react";
 import { RatingSheet } from "@/components/RatingSheet";
 import { useRecs } from "@/hooks/use-trip";
-import { assertOnline } from "@/hooks/use-online";
+import { assertOnline, isOffline } from "@/hooks/use-online";
+import { openQuickExpense } from "@/components/GlobalFab";
+import { newVisitExpenseOffer, shouldOfferVisitExpense, type VisitExpenseOffer } from "@/lib/visit-expense-offer";
 import { markRecommendationVisited, restoreRecommendationStatus } from "@/lib/recommendations";
 import { clearPendingNav, readPendingNav, writePendingNav, type PendingNav } from "@/lib/nearby-pending-nav";
 
@@ -17,7 +19,32 @@ export type VisitableRec = {
   review: string | null;
 };
 
-type RatingTarget = { id: string; name: string; rating?: number; review?: string };
+type RatingTarget = { id: string; name: string; rating?: number; review?: string; visit?: VisitExpenseOffer };
+
+type ShownVisitOffer = VisitExpenseOffer & { toastId?: string | number };
+
+/**
+ * Shared "להוסיף הוצאה מ-{שם}?" after a visit's rating closes (saved or skipped): non-blocking,
+ * bottom, auto-hides after 8s, once per visit, never offline or after undo. Opens the regular
+ * quick-expense form with the place and recommendation prefilled.
+ */
+export function offerVisitExpense(visit: ShownVisitOffer, place: { name: string; recId: string }) {
+  if (!shouldOfferVisitExpense(visit, { online: !isOffline(), placeName: place.name })) return;
+  visit.offered = true;
+  const placeName = place.name.trim();
+  visit.toastId = toast(`להוסיף הוצאה מ-${placeName}?`, {
+    position: "bottom-center",
+    duration: 8000,
+    action: {
+      label: "הוסף הוצאה",
+      onClick: () => {
+        if (!assertOnline()) return;
+        openQuickExpense({ placeName, recId: place.recId });
+      },
+    },
+    cancel: { label: "✕", onClick: () => {} },
+  });
+}
 
 /**
  * Quick "היינו כאן" on an existing recommendation (status only — never a day entry, never a new
@@ -37,8 +64,8 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
     qc.invalidateQueries({ queryKey: ["linked-recs"] });
   };
 
-  const openRating = (rec: VisitableRec) =>
-    setRating({ id: rec.id, name: rec.name, rating: rec.rating ?? undefined, review: rec.review ?? undefined });
+  const openRating = (rec: VisitableRec, visit?: VisitExpenseOffer) =>
+    setRating({ id: rec.id, name: rec.name, rating: rec.rating ?? undefined, review: rec.review ?? undefined, visit });
 
   const markVisited = async (rec: VisitableRec) => {
     if (rec.status === "visited" || markingRef.current.has(rec.id) || !assertOnline()) return;
@@ -59,6 +86,7 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
       onPendingNavChange?.(null);
     }
     refresh();
+    const visit: ShownVisitOffer = newVisitExpenseOffer();
     toast.success("✅ סומן שביקרתם", {
       action: {
         label: "בטל",
@@ -69,6 +97,8 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
             toast.error(e instanceof Error ? e.message : "שגיאה בביטול");
             return;
           }
+          visit.undone = true;
+          if (visit.toastId != null) toast.dismiss(visit.toastId);
           setRating((r) => (r?.id === rec.id ? null : r));
           // Put the cleared navigation back; the home expiry check drops it if it has aged out.
           if (clearedNav) {
@@ -79,7 +109,7 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
         },
       },
     });
-    openRating(rec);
+    openRating(rec, visit);
   };
 
   const ratingSheet = rating ? (
@@ -88,7 +118,11 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
       recName={rating.name}
       initialRating={rating.rating}
       initialReview={rating.review}
-      onClose={() => setRating(null)}
+      onClose={() => {
+        const closed = rating;
+        setRating(null);
+        if (closed.visit) offerVisitExpense(closed.visit, { name: closed.name, recId: closed.id });
+      }}
     />
   ) : null;
 

@@ -4,8 +4,11 @@ import { Check, FileText, Link as LinkIcon, MapPin, Utensils, X } from "lucide-r
 import { Drawer } from "vaul";
 
 export const OPEN_QUICK_EXPENSE_EVENT = "open-quick-expense";
-export function openQuickExpense() {
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(OPEN_QUICK_EXPENSE_EVENT));
+/** Optional prefill: the place name and the saved recommendation to link (no place search). */
+export type QuickExpensePrefill = { placeName: string; recId: string };
+export function openQuickExpense(prefill?: QuickExpensePrefill) {
+  if (typeof window !== "undefined")
+    window.dispatchEvent(new CustomEvent(OPEN_QUICK_EXPENSE_EVENT, { detail: prefill ?? null }));
 }
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveTripId, CATEGORY_LABELS } from "@/lib/constants";
@@ -76,9 +79,13 @@ async function findOrCreateGoogleRec(input: {
 
 export function GlobalFab() {
   const [open, setOpen] = useState(false);
+  const [prefill, setPrefill] = useState<QuickExpensePrefill | null>(null);
   const tripId = useActiveTripId();
   useEffect(() => {
-    const h = () => setOpen(true);
+    const h = (e: Event) => {
+      setPrefill((e as CustomEvent<QuickExpensePrefill | null>).detail ?? null);
+      setOpen(true);
+    };
     window.addEventListener(OPEN_QUICK_EXPENSE_EVENT, h);
     return () => window.removeEventListener(OPEN_QUICK_EXPENSE_EVENT, h);
   }, []);
@@ -91,15 +98,21 @@ export function GlobalFab() {
       bodyClassName="px-3 sm:px-4"
     >
       {/* Remount per trip and per opening so the currency never carries over. */}
-      <QuickExpenseForm key={`${tripId}-${open}`} onDone={() => setOpen(false)} />
+      <QuickExpenseForm key={`${tripId}-${open}-${prefill?.recId ?? ""}`} prefill={prefill} onDone={() => setOpen(false)} />
     </BottomSheet>
   );
 }
 
 type Category = "food" | "attraction" | "transport" | "shopping" | "accommodation" | "other";
 
-function QuickExpenseForm({ onDone }: { onDone: () => void }) {
+function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: QuickExpensePrefill | null }) {
   const qc = useQueryClient();
+  const { data: recs = [] } = useRecs();
+  const prefillRec = prefill ? recs.find((r) => r.id === prefill.recId) : undefined;
+  // Existing category ↔ rec-type mapping only; otherwise the form keeps its usual default.
+  const prefillCategory = prefillRec
+    ? (Object.keys(CATEGORY_LABELS).find((c) => categoryToRecType(c) === prefillRec.type) as Category | undefined)
+    : undefined;
   const amountInputRef = useRef<HTMLInputElement>(null);
   const base = useBaseCurrency();
   const target = useTargetCurrency();
@@ -107,16 +120,15 @@ function QuickExpenseForm({ onDone }: { onDone: () => void }) {
   const [amount, setAmount] = useState("");
   // Default to the target currency when it differs from the base currency.
   const [currency, setCurrency] = useState<"BASE" | "TARGET">(conv.sameCurrency ? "BASE" : "TARGET");
-  const [category, setCategory] = useState<Category>("food");
+  const [category, setCategory] = useState<Category>(prefillCategory ?? "food");
   const [description, setDescription] = useState("");
-  const [locationName, setLocationName] = useState("");
-  const [mapsUrl, setMapsUrl] = useState("");
+  const [locationName, setLocationName] = useState(prefill?.placeName ?? "");
+  const [mapsUrl, setMapsUrl] = useState(prefillRec?.google_maps_url ?? "");
   const [saveToRecs, setSaveToRecs] = useState(false);
   // Selection-derived link/location. Cleared whenever the user edits name or link.
-  const [linkedRecId, setLinkedRecId] = useState<string | null>(null);
+  const [linkedRecId, setLinkedRecId] = useState<string | null>(prefill?.recId ?? null);
   const [googlePick, setGooglePick] = useState<(SelectedPlace & { placeId: string }) | null>(null);
   const [showGoogle, setShowGoogle] = useState(false);
-  const { data: recs = [] } = useRecs();
   const q = locationName.trim().toLowerCase();
   const recMatches =
     !linkedRecId && !googlePick && q.length >= 2

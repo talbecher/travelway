@@ -45,7 +45,8 @@ import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
 import { DaySnapshotsSheet } from "@/components/DaySnapshotsSheet";
 import { RatingSheet } from "@/components/RatingSheet";
-import { MarkVisitedButton } from "@/components/MarkVisited";
+import { MarkVisitedButton, offerVisitExpense } from "@/components/MarkVisited";
+import { newVisitExpenseOffer, type VisitExpenseOffer } from "@/lib/visit-expense-offer";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
@@ -275,6 +276,7 @@ function DayDetail() {
     recName: string;
     initialRating?: number;
     initialReview?: string;
+    visit?: VisitExpenseOffer;
   } | null>(null);
   const tripId = useActiveTripId();
   const baseCurrency = useBaseCurrency();
@@ -544,6 +546,7 @@ function DayDetail() {
     setRatingTarget({
       recId: entry.linked_recommendation_id,
       recName: entry.title,
+      visit: newVisitExpenseOffer(),
     });
   }
 
@@ -1770,7 +1773,10 @@ function DayDetail() {
           recName={ratingTarget.recName}
           initialRating={ratingTarget.initialRating}
           initialReview={ratingTarget.initialReview}
-          onClose={() => setRatingTarget(null)}
+          onClose={() => {
+            setRatingTarget(null);
+            if (ratingTarget.visit) offerVisitExpense(ratingTarget.visit, { name: ratingTarget.recName, recId: ratingTarget.recId });
+          }}
         />
       )}
 
