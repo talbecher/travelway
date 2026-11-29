@@ -34,6 +34,9 @@ export const Route = createFileRoute("/budget")({
   component: Budget,
 });
 
+/** One screen between the app bar (52px + border) and the bottom nav (main's 74px padding). */
+const PAGE_HEIGHT = "h-[calc(100dvh-53px-74px-env(safe-area-inset-top)-env(safe-area-inset-bottom))]";
+
 type Expense = {
   id: string;
   category: string;
@@ -63,25 +66,26 @@ function Budget() {
     onSuccess: () => { qc.invalidateQueries({ queryKey: ["expenses"] }); toast.success("נמחק"); },
   });
 
-  if (isLoading) return <div className="pt-6 animate-pulse space-y-3">
+  if (isLoading) return <div className={`${PAGE_HEIGHT} pt-6 animate-pulse space-y-3 overflow-hidden`}>
     <div className="h-52 rounded-2xl bg-card border border-border" />
     <div className="h-32 rounded-2xl bg-card border border-border" />
   </div>;
 
   return (
-    <div className="budget-page pt-1 flex flex-col gap-2">
+    <div className={`budget-page ${PAGE_HEIGHT} pt-1 pb-2 flex flex-col gap-2 overflow-hidden`}>
       <header className="flex items-center justify-between gap-2 shrink-0">
         <h1>תקציב</h1>
         <div className="flex items-center gap-2">
+          {/* Budget settings are only reachable from this page (the app bar has none). */}
           <button onClick={() => setSettingsOpen(true)} aria-label="הגדרות תקציב" className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
             <Settings size={18} />
           </button>
           <button
             onClick={() => openQuickExpense()}
-            aria-label="הוספת הוצאה"
-            className="w-11 h-11 min-h-0 rounded-full bg-[color:var(--accent)] text-white flex items-center justify-center"
+            className="h-11 min-h-0 rounded-full bg-[color:var(--accent)] ps-3 pe-4 text-sm font-medium text-white inline-flex items-center gap-1"
           >
-            <Plus size={20} />
+            <Plus size={16} aria-hidden />
+            הוצאה
           </button>
         </div>
       </header>

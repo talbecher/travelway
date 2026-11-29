@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { BedDouble, ChevronLeft, ChevronRight } from "lucide-react";
+import { ChevronLeft } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { BottomSheet } from "@/components/BottomSheet";
@@ -10,36 +10,34 @@ import { formatMoney } from "@/lib/currency";
 import { todayLocal } from "@/lib/format";
 import { CATEGORY_LABELS, CATEGORY_COLORS } from "@/lib/constants";
 import {
+  amountTone,
   barPercent,
   buildTripDays,
   categoriesPresent,
   categoryAmounts,
   categoryTotals,
   cityBreakdown,
-  compactAmount,
   computeOutlook,
-  dayTone,
+  hebrewWeekday,
   prepaidExpenses,
   shortDayLabel,
+  targetDiff,
   type CategoryStat,
   type CityStat,
   type DailyExpenseInput,
-  LODGING_CATEGORY,
-  type DayTone,
   type PrepaidGroup,
   type TripDay,
 } from "@/lib/budget-daily";
-import { budgetCopy, daySentence, topCategoriesSentence, TONE_NAME, type BudgetCopy, type CopyStatus } from "@/lib/budget-copy";
+import { budgetCopy, type CopyStatus } from "@/lib/budget-copy";
 
 export type OverviewExpense = DailyExpenseInput & { id: string; amount_ils: number };
 
-type BreakdownTab = "categories" | "cities";
+type Tab = "days" | "categories" | "cities";
 type SheetKey =
   | { kind: "day"; date: string }
-  | { kind: "category"; category: string; back?: SheetKey }
-  | { kind: "city"; city: string; back?: SheetKey }
-  | { kind: "prepaid" }
-  | { kind: "breakdown"; tab: BreakdownTab };
+  | { kind: "category"; category: string }
+  | { kind: "city"; city: string }
+  | { kind: "prepaid" };
 
 type Props<T extends OverviewExpense> = {
   expenses: T[];
@@ -51,16 +49,18 @@ type Props<T extends OverviewExpense> = {
   currency: string;
   /** The page's expense row; tapping it opens the existing edit sheet. */
   renderExpense: (e: T) => ReactNode;
-  /** Shown in place of the day and category cards when there are no expenses. */
+  /** Shown in place of the tabs and list when there are no expenses. */
   empty: ReactNode;
 };
 
 const CATEGORY_ORDER = Object.keys(CATEGORY_LABELS);
+const OTHER_CATEGORY = "other";
 const catColor = (c: string) => CATEGORY_COLORS[c] ?? "var(--chart-6)";
 const catLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
-/** Card and calendar amounts are whole shekels; single expense rows keep agorot. */
+/** Page amounts are whole shekels; single expense rows keep agorot. */
 const whole = (n: number, currency: string) => formatMoney(Math.round(n), currency);
 const byDateDesc = (a: DailyExpenseInput, b: DailyExpenseInput) => (a.expense_date < b.expense_date ? 1 : a.expense_date > b.expense_date ? -1 : 0);
+const dayCount = (n: number) => (n === 1 ? "יום אחד" : `${n} ימים`);
 
 const PREPAID_GROUPS: { key: PrepaidGroup; label: string }[] = [
   { key: "beforeTrip", label: "לפני הטיול" },
@@ -68,14 +68,11 @@ const PREPAID_GROUPS: { key: PrepaidGroup; label: string }[] = [
   { key: "afterTrip", label: "אחרי הטיול" },
 ];
 
-const TONE_CELL: Record<DayTone, string> = {
-  good: "bg-emerald-100 text-emerald-900 dark:bg-emerald-900/60 dark:text-emerald-50",
-  warn: "bg-amber-100 text-amber-900 dark:bg-amber-800/60 dark:text-amber-50",
-  over: "bg-red-100 text-red-900 dark:bg-red-900/60 dark:text-red-50",
-  future: "bg-muted/60 text-muted-foreground",
-  neutral: "bg-card text-foreground border border-border",
-};
-const LEGEND: DayTone[] = ["good", "warn", "over", "future"];
+const TABS: { key: Tab; label: string; hint: string }[] = [
+  { key: "days", label: "ימים", hint: "הקו = יעד ליום" },
+  { key: "categories", label: "קטגוריות", hint: "כולל מה ששולם מראש" },
+  { key: "cities", label: "ערים", hint: "ממוצע ליום בכל עיר" },
+];
 
 /** Dates of itinerary days that contain a flight entry (read-only). */
 function useFlightDates(): ReadonlySet<string> {
@@ -101,15 +98,15 @@ function useFlightDates(): ReadonlySet<string> {
 }
 
 /**
- * Budget "status vs target": today's ring and the projection, a calendar of
- * trip days, and where the money went. Rows open one sheet with that slice's
- * expenses, rendered with the page's own row. Display only — never writes.
+ * Budget page body: a summary card, then one list (days / categories / cities)
+ * that scrolls inside itself so the page fits one screen. Rows open one sheet
+ * with that slice's expenses, rendered with the page's own row. Display only.
  */
 export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate, endDate, country, budget, currency, renderExpense, empty }: Props<T>) {
   const { data: itineraryDays = [] } = useDays();
   const flightDates = useFlightDates();
   const today = todayLocal();
-  const [selected, setSelected] = useState<string | null>(null);
+  const [tab, setTab] = useState<Tab>("days");
   const [sheet, setSheet] = useState<SheetKey | null>(null);
 
   const cityByDate = useMemo(() => {
@@ -123,77 +120,75 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
     () => buildTripDays({ expenses, start: startDate, end: endDate, today, cityByDate, flightDates, country }),
     [expenses, startDate, endDate, today, cityByDate, flightDates, country],
   );
+  const pastDays = useMemo(() => days.filter((d) => !d.isFuture).reverse(), [days]);
   const prepaid = useMemo(() => prepaidExpenses(expenses, startDate, endDate, today), [expenses, startDate, endDate, today]);
   const cats = useMemo(() => categoryTotals(expenses, CATEGORY_ORDER), [expenses]);
-  const cities = useMemo(() => cityBreakdown(days.filter((d) => !d.isFuture)), [days]);
+  const cities = useMemo(() => cityBreakdown(pastDays), [pastDays]);
 
-  // Past days are judged against today's allowance; before the trip there is none.
-  const target = outlook.allowedPerDay;
-  const selectedDate = selected ?? days.find((d) => d.isToday)?.date ?? days.find((d) => !d.isFuture)?.date ?? days[0]?.date ?? null;
-  const selectedDay = days.find((d) => d.date === selectedDate) ?? null;
+  // Daily target: today's allowance during the trip; after it, the planned budget ÷ days.
+  const phase = outlook.pace.phase;
+  const target =
+    outlook.allowedPerDay != null
+      ? Math.max(0, outlook.allowedPerDay)
+      : budget > 0 && phase === "after" && outlook.tripDays > 0
+        ? budget / outlook.tripDays
+        : null;
+  // Without a target there is no line to explain on the days tab.
+  const hint = tab === "days" && target == null ? "" : TABS.find((t) => t.key === tab)!.hint;
 
   return (
-    <div className="flex flex-col gap-2">
-      <TopCard copy={budgetCopy(outlook, budget, (n) => formatMoney(n, currency))} />
+    <div className="flex-1 min-h-0 flex flex-col gap-2">
+      <TopCard expenses={expenses} outlook={outlook} budget={budget} currency={currency} />
 
       {expenses.length === 0 ? (
-        empty
+        <div className="flex-1 min-h-0 overflow-y-auto">{empty}</div>
       ) : (
         <>
-          {days.length > 0 && (
-            <section className="rounded-2xl border border-border bg-card p-3" aria-label="ימי הטיול">
-              <div className="flex items-baseline justify-between gap-2 mb-1.5">
-                <h2 className="text-sm font-semibold">איך עברו הימים</h2>
-{target != null && (
-                <ul className="flex items-center gap-2 text-[10px] text-muted-foreground whitespace-nowrap" aria-label="מקרא">
-                  {LEGEND.map((t) => (
-                    <li key={t} className="inline-flex items-center gap-1">
-                      <span aria-hidden className={`inline-block w-2.5 h-2.5 rounded-sm ${TONE_CELL[t]}`} />
-                      {TONE_NAME[t]}
-                    </li>
-                  ))}
-                </ul>
-                )}
-              </div>
-              <div className="grid grid-cols-7 gap-1">
-                {days.map((d) => (
-                  <DayCell
-                    key={d.date}
-                    day={d}
-                    tone={dayTone(d.total, target, d.isFuture)}
-                    selected={d.date === selectedDate}
-                    onClick={() => setSelected(d.date)}
-                  />
-                ))}
-              </div>
-              {selectedDay && (
-                <SelectedDayLine day={selectedDay} target={target} currency={currency} onOpen={() => setSheet({ kind: "day", date: selectedDay.date })} />
-              )}
-            </section>
-          )}
-
-          <section className="rounded-2xl border border-border bg-card p-3" aria-label="על מה הלך הכסף">
-            <h2 className="text-sm font-semibold">על מה הלך הכסף</h2>
-            {(() => {
-              const sentence = topCategoriesSentence(cats, catLabel);
-              return sentence && <p className="mb-1.5 text-[13px] text-muted-foreground">{sentence}</p>;
-            })()}
-            <CategoryBar cats={cats} currency={currency} />
-            <ul className="mt-1.5 grid grid-cols-2 gap-x-5 gap-y-0.5 text-xs">
-              {cats.map((c) => (
-                <li key={c.category} className="flex items-center gap-1 min-w-0">
-                  <span aria-hidden className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: catColor(c.category) }} />
-                  <span className="truncate">{catLabel(c.category)}</span>
-                  <bdi className="tabular-nums font-medium ms-auto whitespace-nowrap">{whole(c.total, currency)}</bdi>
-                </li>
-              ))}
-            </ul>
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <button type="button" onClick={() => setSheet({ kind: "breakdown", tab: "categories" })} className="min-h-11 inline-flex items-center gap-0.5 font-medium">
-                קטגוריות · ערים <ChevronLeft size={14} aria-hidden />
+          <div role="tablist" aria-label="פירוט ההוצאות" className="shrink-0 grid grid-cols-3 gap-1 rounded-full bg-muted p-1">
+            {TABS.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                id={`budget-tab-${t.key}`}
+                aria-controls="budget-tabpanel"
+                aria-selected={tab === t.key}
+                onClick={() => setTab(t.key)}
+                className={`min-h-11 rounded-full text-sm ${tab === t.key ? "bg-card font-semibold shadow-sm text-foreground" : "text-muted-foreground"}`}
+              >
+                {t.label}
               </button>
+            ))}
+          </div>
+
+          <section
+            id="budget-tabpanel"
+            role="tabpanel"
+            aria-labelledby={`budget-tab-${tab}`}
+            className="flex-1 min-h-0 flex flex-col rounded-2xl border border-border bg-card overflow-hidden"
+          >
+            <ul className="flex-1 min-h-0 overflow-y-auto overscroll-contain divide-y divide-border">
+              {tab === "days" && (
+                <DayList
+                  days={pastDays}
+                  phase={phase}
+                  target={target}
+                  remainingToday={outlook.remainingToday != null && target != null ? target - outlook.todaySpent : null}
+                  currency={currency}
+                  onOpen={(date) => setSheet({ kind: "day", date })}
+                />
+              )}
+              {tab === "categories" && (
+                <CategoryList cats={cats} currency={currency} onOpen={(category) => setSheet({ kind: "category", category })} />
+              )}
+              {tab === "cities" && (
+                <CityList cities={cities} target={target} currency={currency} onOpen={(city) => setSheet({ kind: "city", city })} />
+              )}
+            </ul>
+            <div className="shrink-0 border-t border-border flex items-center justify-between gap-2 ps-3 text-xs text-muted-foreground">
+              <span className="min-w-0 truncate">{hint}</span>
               {prepaid.items.length > 0 && (
-                <button type="button" onClick={() => setSheet({ kind: "prepaid" })} className="min-h-11 inline-flex items-center gap-0.5 text-muted-foreground">
+                <button type="button" onClick={() => setSheet({ kind: "prepaid" })} className="min-h-11 shrink-0 px-3 inline-flex items-center gap-0.5 font-medium text-foreground">
                   שולם מראש <bdi className="tabular-nums">{whole(prepaid.total, currency)}</bdi> <ChevronLeft size={14} aria-hidden />
                 </button>
               )}
@@ -207,10 +202,8 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
         setSheet={setSheet}
         expenses={expenses}
         days={days}
-        cats={cats}
         cities={cities}
         prepaid={prepaid}
-        target={target}
         currency={currency}
         renderExpense={renderExpense}
       />
@@ -220,174 +213,321 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
 
 // ---------------------------------------------------------------- top card
 
-const STATUS_TEXT: Record<CopyStatus, string> = {
-  good: "text-emerald-300",
-  warn: "text-amber-300",
-  over: "text-red-300",
-  neutral: "text-slate-50",
+const CHIP: Record<CopyStatus, string> = {
+  good: "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/50 dark:text-emerald-200",
+  warn: "bg-amber-100 text-amber-800 dark:bg-amber-900/50 dark:text-amber-200",
+  over: "bg-red-100 text-red-800 dark:bg-red-900/50 dark:text-red-200",
+  neutral: "bg-muted text-muted-foreground",
 };
-const STATUS_STROKE: Record<CopyStatus, string> = {
-  good: "#6ee7b7", // emerald-300
-  warn: "#fcd34d", // amber-300
-  over: "#fca5a5", // red-300
-  neutral: "#cbd5e1", // slate-300
+const STATUS_TEXT: Record<CopyStatus, string> = {
+  good: "text-emerald-700 dark:text-emerald-300",
+  warn: "text-amber-700 dark:text-amber-300",
+  over: "text-red-700 dark:text-red-300",
+  neutral: "text-muted-foreground",
+};
+const STATUS_BAR: Record<CopyStatus, string> = {
+  good: "bg-emerald-500",
+  warn: "bg-amber-500",
+  over: "bg-red-500",
+  neutral: "bg-[color:var(--accent)]",
 };
 
-/** Dark summary card in plain sentences; one status colour for ring and title. */
-function TopCard({ copy }: { copy: BudgetCopy }) {
-  const [first, ...rest] = copy.lines;
+function TopCard({ expenses, outlook, budget, currency }: {
+  expenses: DailyExpenseInput[];
+  outlook: ReturnType<typeof computeOutlook>;
+  budget: number;
+  currency: string;
+}) {
+  const copy = budgetCopy(outlook, budget, (n) => formatMoney(n, currency));
+  const pace = outlook.pace;
+  const hasBudget = budget > 0;
+  const total = expenses.reduce((s, e) => s + (Number(e.amount_ils) || 0), 0);
+  const left = budget - total;
+  const during = pace.phase === "during";
+  const dayLine =
+    pace.phase === "during" ? `יום ${pace.passedDays} מתוך ${outlook.tripDays}`
+    : pace.phase === "before" ? `${outlook.tripDays} ימי טיול`
+    : pace.phase === "after" ? "הטיול הסתיים"
+    : null;
+
+  const allowed = outlook.allowedPerDay != null ? Math.max(0, outlook.allowedPerDay) : null;
+  const remaining = allowed != null ? Math.round(allowed) - Math.round(outlook.todaySpent) : null;
+
   return (
-    <section
-      className="rounded-2xl bg-slate-900 text-slate-50 ring-1 ring-slate-900 dark:bg-slate-950 dark:ring-slate-700 px-3.5 py-3"
-      aria-label="מצב התקציב"
-    >
-      <div className="flex items-center gap-3">
-        {copy.ring && <TodayRing ring={copy.ring} status={copy.status} />}
-        <div className="min-w-0 flex-1">
-          {copy.title && <h2 className={`text-2xl font-bold leading-tight ${STATUS_TEXT[copy.status]}`}>{copy.title}</h2>}
-          {first && <p className={`text-[13px] leading-snug text-slate-100 ${copy.title ? "mt-0.5" : ""}`}>{first}</p>}
+    <section className="shrink-0 rounded-2xl border border-border bg-card px-3.5 py-3" aria-label="מצב התקציב">
+      {(hasBudget && copy.title) || dayLine ? (
+        <div className="flex items-center justify-between gap-2 min-h-6">
+          {hasBudget && copy.title ? (
+            <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-semibold ${CHIP[copy.status]}`}>{copy.title}</span>
+          ) : <span />}
+          {dayLine && <span className="text-xs text-muted-foreground tabular-nums whitespace-nowrap">{dayLine}</span>}
         </div>
-      </div>
-      {rest.length > 0 && (
-        <div className="mt-2 space-y-0.5 text-[13px] leading-snug text-slate-100">
-          {rest.map((l) => <p key={l}>{l}</p>)}
+      ) : null}
+
+      {hasBudget ? (
+        <>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0 flex-wrap">
+            <bdi className={`text-[40px] leading-[1.1] font-bold tabular-nums ${left < 0 ? "text-red-700 dark:text-red-300" : ""}`}>{whole(Math.abs(left), currency)}</bdi>
+            <span className="text-sm text-muted-foreground">
+              {left < 0 ? "מעל התקציב של" : "נשאר מתוך"} <bdi className="tabular-nums">{whole(budget, currency)}</bdi>
+            </span>
+          </div>
+          <div
+            className="mt-1.5 h-2 w-full rounded-full bg-muted overflow-hidden"
+            role="progressbar"
+            aria-label="נוצל מהתקציב"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={Math.round(Math.min(100, (total / budget) * 100))}
+          >
+            <div className={`h-full rounded-full ${left < 0 ? "bg-red-500" : STATUS_BAR[copy.status]}`} style={{ width: `${Math.min(100, Math.max(0, (total / budget) * 100))}%` }} />
+          </div>
+          {copy.forecast && <p className={`mt-1.5 text-[13px] leading-snug font-medium ${STATUS_TEXT[copy.status]}`}>{copy.forecast}</p>}
+        </>
+      ) : (
+        <>
+          <div className="mt-1 flex items-baseline gap-2 min-w-0 flex-wrap">
+            <span className="text-sm text-muted-foreground">הוצאתם</span>
+            <bdi className="text-[40px] leading-[1.1] font-bold tabular-nums">{whole(total, currency)}</bdi>
+          </div>
+          {!during && pace.average != null && (
+            <p className="mt-1 text-[13px] text-muted-foreground">בממוצע <bdi className="tabular-nums">{whole(pace.average, currency)}</bdi> ליום</p>
+          )}
+          {pace.phase === "unknown" && <p className="mt-1 text-[13px] text-muted-foreground">{copy.lines[0]}</p>}
+        </>
+      )}
+
+      {during && (
+        <div className={`mt-2.5 grid gap-1.5 ${hasBudget && remaining != null ? "grid-cols-3" : "grid-cols-2"}`}>
+          <Tile label="הוצאתם היום" value={whole(outlook.todaySpent, currency)} />
+          {hasBudget && remaining != null ? (
+            <>
+              {remaining < 0 ? (
+                <Tile label="חרגתם היום" value={whole(-remaining, currency)} className="bg-red-50 text-red-800 dark:bg-red-950/60 dark:text-red-200" />
+              ) : (
+                <Tile label="אפשר עוד היום" value={whole(remaining, currency)} className="bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200 dark:bg-emerald-950/60 dark:text-emerald-100 dark:ring-emerald-800" />
+              )}
+              <Tile label="יעד ליום" value={whole(allowed ?? 0, currency)} />
+            </>
+          ) : (
+            <Tile label="ממוצע ליום" value={pace.average != null ? whole(pace.average, currency) : "—"} />
+          )}
         </div>
       )}
     </section>
   );
 }
 
-function TodayRing({ ring, status }: { ring: NonNullable<BudgetCopy["ring"]>; status: CopyStatus }) {
-  const size = 80;
-  const stroke = 8;
-  const r = (size - stroke) / 2;
-  const c = 2 * Math.PI * r;
+function Tile({ label, value, className = "bg-muted/60" }: { label: string; value: string; className?: string }) {
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }} role="img" aria-label={ring.ariaLabel}>
-      <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
-        <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth={stroke} />
-        <circle
-          cx={size / 2}
-          cy={size / 2}
-          r={r}
-          fill="none"
-          stroke={STATUS_STROKE[status]}
-          strokeWidth={stroke}
-          strokeLinecap="round"
-          strokeDasharray={`${c * ring.progress} ${c}`}
-          transform={`rotate(-90 ${size / 2} ${size / 2})`}
-        />
-      </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2.5">
-        <span className={`text-[11px] leading-tight ${ring.over ? "text-red-300" : "text-slate-300"}`}>{ring.caption}</span>
-        <span className={`text-base font-semibold tabular-nums ${ring.over ? "text-red-300" : ""}`}><bdi>{ring.amount}</bdi></span>
-      </div>
+    <div className={`min-w-0 rounded-xl px-2 py-1.5 ${className}`}>
+      <div className="text-[11px] leading-tight opacity-80 truncate">{label}</div>
+      <bdi className="block text-base font-semibold tabular-nums truncate">{value}</bdi>
     </div>
   );
 }
 
-// ---------------------------------------------------------------- calendar
+// ---------------------------------------------------------------- list rows
 
-const hasLodging = (day: TripDay) => day.items.some((e) => e.category === LODGING_CATEGORY);
-
-function DayCell({ day, tone, selected, onClick }: { day: TripDay; tone: DayTone; selected: boolean; onClick: () => void }) {
-  const dom = Number(day.date.slice(8, 10));
-  const showFlight = day.isFlight && day.total <= 0;
-  const lodged = day.isFuture && hasLodging(day);
-  const status = TONE_NAME[tone];
-  const aria = [
-    `יום ${day.dayNumber}`,
-    shortDayLabel(day.date),
-    !day.isFuture && day.total > 0 ? String(Math.round(day.total)) : "",
-    status,
-    day.isToday ? "היום" : "",
-    showFlight ? "טיסה" : "",
-    lodged ? "לינה שולמה" : "",
-  ].filter(Boolean).join(", ");
+function Bar({ percent, color, className, targetPercent }: { percent: number; color?: string; className?: string; targetPercent?: number | null }) {
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={aria}
-      aria-pressed={selected}
-      className={`min-h-11 min-w-0 rounded-lg flex flex-col items-center justify-center leading-none gap-0.5 ${TONE_CELL[tone]} ${
-        day.isToday ? "outline outline-2 outline-dashed outline-offset-1 outline-foreground" : ""
-      } ${selected ? "ring-2 ring-[color:var(--accent)] ring-offset-1 ring-offset-card" : ""}`}
-    >
-      <span className={`tabular-nums ${day.isFuture ? "text-xs font-medium" : "text-[10px] opacity-80"}`}>{dom}</span>
-      {day.isFuture ? (
-        lodged && (
-          <span role="img" aria-label="לינה שולמה" className="inline-flex">
-            <BedDouble size={13} aria-hidden />
-          </span>
-        )
-      ) : (
-        <span className="text-[11px] font-semibold tabular-nums">
-          {showFlight ? <span aria-hidden>✈</span> : day.total > 0 ? compactAmount(day.total) : <span aria-hidden className="opacity-50">·</span>}
-        </span>
+    <span dir="rtl" className="relative block h-2 rounded-full bg-muted" aria-hidden>
+      {percent > 0 && <span className={`absolute inset-y-0 right-0 rounded-full ${className ?? ""}`} style={{ width: `${percent}%`, background: color }} />}
+      {targetPercent != null && (
+        <span className="absolute -top-1 -bottom-1 w-px bg-foreground/70" style={{ right: `calc(${Math.min(100, Math.max(0, targetPercent))}% - 0.5px)` }} />
       )}
-    </button>
+    </span>
   );
 }
 
-function SelectedDayLine({ day, target, currency, onOpen }: { day: TripDay; target: number | null; currency: string; onOpen: () => void }) {
-  const sentence = daySentence({ total: day.total, target, isFuture: day.isFuture, hasLodging: hasLodging(day) }, (n) => formatMoney(n, currency));
+function Row({ onClick, highlight, label, start, middle, end, aria }: {
+  onClick: () => void;
+  highlight?: boolean;
+  label: string;
+  start: ReactNode;
+  middle: ReactNode;
+  end: ReactNode;
+  aria: string;
+}) {
   return (
-    <div className="mt-1.5 flex items-center gap-2 rounded-xl bg-muted/50 ps-3 text-sm">
-      <div className="min-w-0 flex-1 py-1">
-        <div className="font-medium truncate">
-          יום {day.dayNumber} · {shortDayLabel(day.date)}
-          {day.city && <> · <bdi className="text-muted-foreground font-normal">{day.city}</bdi></>}
-        </div>
-        <div className="text-xs text-muted-foreground">{sentence}</div>
-      </div>
-      <button type="button" onClick={onOpen} className="min-h-11 shrink-0 px-3 inline-flex items-center gap-0.5 text-xs font-medium">
-        פירוט <ChevronLeft size={14} aria-hidden />
+    <li className={highlight ? "bg-[color:var(--accent-soft)]/60" : undefined}>
+      <button
+        type="button"
+        onClick={onClick}
+        aria-label={aria}
+        data-row={label}
+        className="w-full min-h-14 px-3 py-1.5 grid grid-cols-[6.25rem_minmax(0,1fr)_5.75rem] items-center gap-3 text-right"
+      >
+        <span className="min-w-0">{start}</span>
+        <span className="min-w-0">{middle}</span>
+        <span className="min-w-0 text-left">{end}</span>
       </button>
-    </div>
+    </li>
   );
 }
 
-function CategoryBar({ cats, currency }: { cats: CategoryStat[]; currency: string }) {
-  const total = cats.reduce((s, c) => s + c.total, 0);
-  const label = cats.map((c) => `${catLabel(c.category)} ${whole(c.total, currency)}`).join(", ");
+const TONE_FILL = {
+  ok: "bg-emerald-500 dark:bg-emerald-400",
+  over: "bg-gradient-to-l from-orange-500 to-red-500 dark:from-orange-400 dark:to-red-400",
+  none: "bg-foreground/35",
+} as const;
+
+function DiffLine({ amount, target, currency }: { amount: number; target: number | null; currency: string }) {
+  const d = targetDiff(amount, target);
+  if (!d) return null;
+  if (d.kind === "exact") return <span className="block text-[11px] text-muted-foreground">בדיוק ביעד</span>;
+  return d.kind === "under" ? (
+    <span className="block text-[11px] text-emerald-700 dark:text-emerald-300 whitespace-nowrap"><bdi>{whole(d.amount, currency)}</bdi> מתחת</span>
+  ) : (
+    <span className="block text-[11px] text-red-700 dark:text-red-300 whitespace-nowrap"><bdi>+{whole(d.amount, currency)}</bdi> מעל</span>
+  );
+}
+
+function Empty({ children }: { children: ReactNode }) {
+  return <li className="px-3 py-4 text-sm text-muted-foreground">{children}</li>;
+}
+
+function DayList({ days, phase, target, remainingToday, currency, onOpen }: {
+  days: TripDay[];
+  phase: string;
+  target: number | null;
+  remainingToday: number | null;
+  currency: string;
+  onOpen: (date: string) => void;
+}) {
+  if (days.length === 0) {
+    return <Empty>{phase === "unknown" ? "צריך להגדיר תאריכי טיול כדי לראות ימים." : "הטיול עוד לא התחיל."}</Empty>;
+  }
+  const scale = Math.max(days.reduce((m, d) => Math.max(m, d.total), 0), target ?? 0);
+  const targetPct = target != null && scale > 0 ? (target / scale) * 100 : null;
   return (
-    <div dir="rtl" className="flex h-2.5 w-full rounded-full overflow-hidden bg-muted" role="img" aria-label={`פילוח לפי קטגוריות: ${label}`}>
-      {total > 0 && cats.map((c) => <span key={c.category} style={{ width: `${(c.total / total) * 100}%`, background: catColor(c.category) }} />)}
-    </div>
+    <>
+      {days.map((d) => {
+        const name = d.isToday ? "היום" : hebrewWeekday(d.date) ?? d.date;
+        const place = d.city ?? (d.isFlight ? "טיסה" : null);
+        const flightOnly = d.isFlight && !(d.total > 0);
+        const tone = amountTone(d.total, target) ?? "none";
+        const rem = d.isToday && remainingToday != null ? Math.round(remainingToday) : null;
+        return (
+          <Row
+            key={d.date}
+            label={d.date}
+            highlight={d.isToday}
+            onClick={() => onOpen(d.date)}
+            aria={`${name}, ${shortDayLabel(d.date)}${place ? `, ${place}` : ""}: ${flightOnly ? "אין הוצאות" : whole(d.total, currency)}`}
+            start={
+              <>
+                <span className={`block text-sm truncate ${d.isToday ? "font-semibold" : "font-medium"}`}>{name}</span>
+                <span className="block text-[11px] text-muted-foreground truncate">
+                  <span className="tabular-nums">{shortDayLabel(d.date)}</span>
+                  {place && <> · <bdi>{place}</bdi></>}
+                </span>
+              </>
+            }
+            middle={flightOnly ? null : <Bar percent={barPercent(d.total, scale)} className={TONE_FILL[tone]} targetPercent={targetPct} />}
+            end={
+              flightOnly ? (
+                <span className="text-sm text-muted-foreground">—</span>
+              ) : (
+                <>
+                  <bdi className="block text-sm font-semibold tabular-nums">{whole(d.total, currency)}</bdi>
+                  {rem != null ? (
+                    rem < 0 ? (
+                      <span className="block text-[11px] text-red-700 dark:text-red-300 whitespace-nowrap">חרגתם <bdi>{whole(-rem, currency)}</bdi></span>
+                    ) : (
+                      <span className="block text-[11px] text-emerald-700 dark:text-emerald-300 whitespace-nowrap">אפשר עוד <bdi>{whole(rem, currency)}</bdi></span>
+                    )
+                  ) : (
+                    <DiffLine amount={d.total} target={target} currency={currency} />
+                  )}
+                </>
+              )
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function CategoryList({ cats, currency, onOpen }: { cats: CategoryStat[]; currency: string; onOpen: (c: string) => void }) {
+  const total = cats.reduce((s, c) => s + c.total, 0);
+  const max = cats.reduce((m, c) => Math.max(m, c.total), 0);
+  if (cats.length === 0) return <Empty>אין הוצאות.</Empty>;
+  return (
+    <>
+      {cats.map((c) => {
+        const pct = total > 0 ? Math.round((c.total / total) * 100) : 0;
+        return (
+          <Row
+            key={c.category}
+            label={c.category}
+            onClick={() => onOpen(c.category)}
+            aria={`${catLabel(c.category)}: ${whole(c.total, currency)}, ${pct}% מההוצאות`}
+            start={
+              <>
+                <span className="block text-sm font-medium truncate">{catLabel(c.category)}</span>
+                <span className="block text-[11px] text-muted-foreground truncate tabular-nums">{pct}% מההוצאות</span>
+              </>
+            }
+            middle={<Bar percent={barPercent(c.total, max)} color={catColor(c.category)} />}
+            end={
+              <>
+                <bdi className="block text-sm font-semibold tabular-nums">{whole(c.total, currency)}</bdi>
+                {c.category === OTHER_CATEGORY && <span className="block text-[11px] font-medium text-orange-600 dark:text-orange-400">לסווג ›</span>}
+              </>
+            }
+          />
+        );
+      })}
+    </>
+  );
+}
+
+function CityList({ cities, target, currency, onOpen }: { cities: CityStat[]; target: number | null; currency: string; onOpen: (c: string) => void }) {
+  if (cities.length === 0) return <Empty>אין עדיין ימים עם עיר במסלול.</Empty>;
+  const scale = Math.max(cities.reduce((m, c) => Math.max(m, c.average), 0), target ?? 0);
+  const targetPct = target != null && scale > 0 ? (target / scale) * 100 : null;
+  return (
+    <>
+      {cities.map((c) => (
+        <Row
+          key={c.city}
+          label={c.city}
+          onClick={() => onOpen(c.city)}
+          aria={`${c.city}: ${dayCount(c.days)}, ${whole(c.total, currency)}, ממוצע ${whole(c.average, currency)} ליום`}
+          start={
+            <>
+              <bdi className="block text-sm font-medium truncate">{c.city}</bdi>
+              <span className="block text-[11px] text-muted-foreground truncate">
+                {dayCount(c.days)} · <bdi className="tabular-nums">{whole(c.total, currency)}</bdi>
+              </span>
+            </>
+          }
+          middle={<Bar percent={barPercent(c.average, scale)} className={TONE_FILL[amountTone(c.average, target) ?? "none"]} targetPercent={targetPct} />}
+          end={
+            <>
+              <span className="block text-sm font-semibold tabular-nums whitespace-nowrap">
+                <bdi>{whole(c.average, currency)}</bdi><span className="text-[11px] font-normal text-muted-foreground"> ליום</span>
+              </span>
+              <DiffLine amount={c.average} target={target} currency={currency} />
+            </>
+          }
+        />
+      ))}
+    </>
   );
 }
 
 // ---------------------------------------------------------------- sheet
 
-function ListRow({ label, percent, barStyle, barClass, amount, onClick }: {
-  label: ReactNode;
-  percent: number;
-  barStyle?: React.CSSProperties;
-  barClass?: string;
-  amount: ReactNode;
-  onClick: () => void;
-}) {
-  return (
-    <button type="button" onClick={onClick} className="w-full h-[52px] px-3 grid grid-cols-[6.5rem_minmax(0,1fr)_auto] items-center gap-3 text-right">
-      <span className="text-sm truncate">{label}</span>
-      <span dir="rtl" className="h-2 rounded-full bg-muted overflow-hidden" aria-hidden>
-        {percent > 0 && <span className={`block h-full rounded-full ${barClass ?? ""}`} style={{ width: `${percent}%`, ...barStyle }} />}
-      </span>
-      <span className="text-sm font-semibold tabular-nums">{amount}</span>
-    </button>
-  );
-}
-
-function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, days, cats, cities, prepaid, target, currency, renderExpense }: {
+function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, days, cities, prepaid, currency, renderExpense }: {
   sheet: SheetKey | null;
   setSheet: (s: SheetKey | null) => void;
   expenses: T[];
   days: TripDay<T>[];
-  cats: CategoryStat[];
   cities: CityStat[];
   prepaid: ReturnType<typeof prepaidExpenses<T>>;
-  target: number | null;
   currency: string;
   renderExpense: (e: T) => ReactNode;
 }) {
@@ -397,13 +537,11 @@ function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, day
   let headline: ReactNode = null;
   let breakdown: Record<string, number> | null = null;
   let groups: { label: string | null; items: T[] }[] = [];
-  let body: ReactNode = null;
-  const back = sheet && "back" in sheet ? sheet.back : undefined;
 
   if (sheet?.kind === "day") {
     const d = days.find((x) => x.date === sheet.date);
-    title = d ? `יום ${d.dayNumber} · ${shortDayLabel(sheet.date)}` : shortDayLabel(sheet.date);
-    subtitle = d?.cityLabel ?? "";
+    title = `${d?.isToday ? "היום" : hebrewWeekday(sheet.date) ?? ""} · ${shortDayLabel(sheet.date)}`;
+    subtitle = [d ? `יום ${d.dayNumber}` : "", d?.cityLabel ?? ""].filter(Boolean).join(" · ");
     headline = whole(d?.total ?? 0, currency);
     breakdown = d?.byCategory ?? null;
     groups = [{ label: null, items: [...(d?.items ?? [])].sort(byDateDesc) }];
@@ -419,7 +557,7 @@ function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, day
     title = sheet.city;
     headline = stat ? (
       <span className="text-lg">
-        <bdi>{whole(stat.total, currency)}</bdi> · {stat.days === 1 ? "יום אחד" : `${stat.days} ימים`} · <bdi>{whole(stat.average, currency)}</bdi> ליום
+        <bdi>{whole(stat.total, currency)}</bdi> · {dayCount(stat.days)} · <bdi>{whole(stat.average, currency)}</bdi> ליום
       </span>
     ) : whole(0, currency);
     breakdown = categoryAmounts(items);
@@ -429,57 +567,6 @@ function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, day
     subtitle = "לא נכלל בממוצע";
     headline = whole(prepaid.total, currency);
     groups = PREPAID_GROUPS.map((g) => ({ label: g.label, items: prepaid.groups[g.key] })).filter((g) => g.items.length > 0);
-  } else if (sheet?.kind === "breakdown") {
-    title = "קטגוריות וערים";
-    const tab = sheet.tab;
-    body = (
-      <>
-        <div role="tablist" aria-label="פירוט" className="grid grid-cols-2 gap-1 rounded-full bg-muted p-1">
-          {(["categories", "cities"] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              role="tab"
-              aria-selected={tab === k}
-              onClick={() => setSheet({ kind: "breakdown", tab: k })}
-              className={`min-h-11 rounded-full text-sm ${tab === k ? "bg-card font-semibold shadow-sm" : "text-muted-foreground"}`}
-            >
-              {k === "categories" ? "קטגוריות" : "ערים"}
-            </button>
-          ))}
-        </div>
-        <div role="tabpanel" className="mt-2 rounded-xl border border-border divide-y divide-border">
-          {tab === "categories" ? (() => {
-            const max = cats.reduce((m, c) => Math.max(m, c.total), 0);
-            return cats.map((c) => (
-              <ListRow
-                key={c.category}
-                label={catLabel(c.category)}
-                percent={barPercent(c.total, max)}
-                barStyle={{ background: catColor(c.category) }}
-                amount={<bdi>{whole(c.total, currency)}</bdi>}
-                onClick={() => setSheet({ kind: "category", category: c.category, back: sheet })}
-              />
-            ));
-          })() : cities.length === 0 ? (
-            <p className="px-3 py-4 text-sm text-muted-foreground">אין עדיין ימים עם עיר במסלול.</p>
-          ) : (() => {
-            const max = cities.reduce((m, c) => Math.max(m, c.average), 0);
-            const t = target != null ? Math.max(0, target) : null;
-            return cities.map((c) => (
-              <ListRow
-                key={c.city}
-                label={<bdi>{c.city}</bdi>}
-                percent={barPercent(c.average, max)}
-                barClass={t != null && c.average > t ? "bg-amber-500 dark:bg-amber-400" : "bg-emerald-800/35 dark:bg-emerald-300/35"}
-                amount={<><bdi>{whole(c.average, currency)}</bdi> <span className="text-xs font-normal text-muted-foreground">ליום</span></>}
-                onClick={() => setSheet({ kind: "city", city: c.city, back: sheet })}
-              />
-            ));
-          })()}
-        </div>
-      </>
-    );
   }
 
   const parts = breakdown ? categoriesPresent([breakdown], CATEGORY_ORDER).filter((c) => (breakdown![c] ?? 0) > 0) : [];
@@ -490,44 +577,35 @@ function DetailSheet<T extends OverviewExpense>({ sheet, setSheet, expenses, day
     <BottomSheet open={sheet != null} onOpenChange={(o) => !o && setSheet(null)} title={title} description={subtitle || undefined}>
       {/* budget-page scopes the page's light-mode colour tokens inside the portal. */}
       <div className="budget-page pb-2">
-        {back && (
-          <button type="button" onClick={() => setSheet(back)} className="min-h-11 -mt-1 mb-1 inline-flex items-center gap-1 text-sm text-muted-foreground">
-            <ChevronRight size={16} aria-hidden /> חזרה
-          </button>
-        )}
-        {body ?? (
+        <div className="text-2xl font-semibold tabular-nums">{typeof headline === "string" ? <bdi>{headline}</bdi> : headline}</div>
+        {parts.length > 0 && partsTotal > 0 && (
           <>
-            <div className="text-2xl font-semibold tabular-nums">{typeof headline === "string" ? <bdi>{headline}</bdi> : headline}</div>
-            {parts.length > 0 && partsTotal > 0 && (
-              <>
-                <div dir="rtl" className="mt-2 flex h-2.5 w-full rounded-full overflow-hidden bg-muted" role="img" aria-label={`פילוח: ${parts.map((c) => `${catLabel(c)} ${whole(breakdown![c], currency)}`).join(", ")}`}>
-                  {parts.map((c) => (
-                    <span key={c} style={{ width: `${((breakdown![c] ?? 0) / partsTotal) * 100}%`, background: catColor(c) }} />
-                  ))}
-                </div>
-                <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  {parts.map((c) => (
-                    <li key={c} className="inline-flex items-center gap-1.5">
-                      <span aria-hidden className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: catColor(c) }} />
-                      {catLabel(c)} <bdi className="tabular-nums">{whole(breakdown![c], currency)}</bdi>
-                    </li>
-                  ))}
-                </ul>
-              </>
-            )}
-            {empty ? (
-              <p className="mt-3 text-sm text-muted-foreground">אין הוצאות.</p>
-            ) : (
-              groups.map((g, i) => (
-                <div key={g.label ?? i} className="mt-3">
-                  {g.label && <h3 className="text-xs font-medium text-muted-foreground mb-1">{g.label}</h3>}
-                  <div className="rounded-xl border border-border divide-y divide-border">
-                    {g.items.map((e) => <div key={e.id}>{renderExpense(e)}</div>)}
-                  </div>
-                </div>
-              ))
-            )}
+            <div dir="rtl" className="mt-2 flex h-2.5 w-full rounded-full overflow-hidden bg-muted" role="img" aria-label={`פילוח: ${parts.map((c) => `${catLabel(c)} ${whole(breakdown![c], currency)}`).join(", ")}`}>
+              {parts.map((c) => (
+                <span key={c} style={{ width: `${((breakdown![c] ?? 0) / partsTotal) * 100}%`, background: catColor(c) }} />
+              ))}
+            </div>
+            <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              {parts.map((c) => (
+                <li key={c} className="inline-flex items-center gap-1.5">
+                  <span aria-hidden className="inline-block w-2.5 h-2.5 rounded-full" style={{ background: catColor(c) }} />
+                  {catLabel(c)} <bdi className="tabular-nums">{whole(breakdown![c], currency)}</bdi>
+                </li>
+              ))}
+            </ul>
           </>
+        )}
+        {empty ? (
+          <p className="mt-3 text-sm text-muted-foreground">אין הוצאות.</p>
+        ) : (
+          groups.map((g, i) => (
+            <div key={g.label ?? i} className="mt-3">
+              {g.label && <h3 className="text-xs font-medium text-muted-foreground mb-1">{g.label}</h3>}
+              <div className="rounded-xl border border-border divide-y divide-border">
+                {g.items.map((e) => <div key={e.id}>{renderExpense(e)}</div>)}
+              </div>
+            </div>
+          ))
         )}
       </div>
     </BottomSheet>
