@@ -89,14 +89,19 @@ export function budgetCopy(o: Outlook & { pace: Pace }, budget: number, money: M
   // During the trip.
   const lines: string[] = [];
   const n = pace.daysLeft;
-  const allowed = o.allowedPerDay ?? 0;
+  // Shown allowance never goes below zero ("מתוך ₪0", not a negative amount).
+  const allowed = Math.max(0, o.allowedPerDay ?? 0);
   if (left < 0) lines.push(`עברתם את התקציב ב-${r(-left)}.`);
   else if (n <= 1) lines.push(`נשארו לכם ${r(left)} להיום, היום האחרון של הטיול.`);
-  else lines.push(`נשארו לכם ${r(left)} ל-${n} הימים הבאים, בערך ${r(allowed)} ליום.`);
+  else lines.push(`נשארו לכם ${r(left)} ל-${n} הימים הבאים (כולל היום).`);
 
-  const remaining = o.remainingToday ?? 0;
+  const remaining = allowed - o.todaySpent;
   const todayOver = remaining < 0;
-  lines.push(todayOver ? `היום חרגתם ב-${r(-remaining)}.` : `היום הוצאתם ${r(o.todaySpent)}, אפשר עוד ${r(remaining)} היום.`);
+  lines.push(
+    todayOver
+      ? `היום: הוצאתם ${r(o.todaySpent)} מתוך ${r(allowed)}, חרגתם ב-${r(-remaining)}.`
+      : `היום: הוצאתם ${r(o.todaySpent)} מתוך ${r(allowed)}, אפשר עוד ${r(remaining)}.`,
+  );
 
   const gap = o.gap ?? 0;
   const req = o.requiredPerDay;

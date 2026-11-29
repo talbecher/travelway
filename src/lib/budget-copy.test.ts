@@ -18,8 +18,8 @@ describe("budgetCopy — during the trip", () => {
     expect(c.status).toBe("good");
     expect(c.title).toBe("אתם בתקציב");
     expect(c.lines).toEqual([
-      "נשארו לכם ₪7,000 ל-3 הימים הבאים, בערך ₪2,667 ליום.",
-      "היום הוצאתם ₪1,000, אפשר עוד ₪1,667 היום.",
+      "נשארו לכם ₪7,000 ל-3 הימים הבאים (כולל היום).",
+      "היום: הוצאתם ₪1,000 מתוך ₪2,667, אפשר עוד ₪1,667.",
       "אם תמשיכו ככה, תסיימו עם ₪5,000 עודף.",
     ]);
     expect(c.ring).toMatchObject({ caption: "אפשר עוד", amount: "₪1,667", over: false });
@@ -31,8 +31,8 @@ describe("budgetCopy — during the trip", () => {
     expect(c.status).toBe("warn");
     expect(c.title).toBe("קצת מעל");
     expect(c.lines).toEqual([
-      "נשארו לכם ₪1,000 ל-3 הימים הבאים, בערך ₪667 ליום.",
-      "היום חרגתם ב-₪333.",
+      "נשארו לכם ₪1,000 ל-3 הימים הבאים (כולל היום).",
+      "היום: הוצאתם ₪1,000 מתוך ₪667, חרגתם ב-₪333.",
       "כדי לעמוד ביעד, נסו להוציא עד ₪500 ליום.",
     ]);
     expect(c.ring).toMatchObject({ caption: "חרגתם", amount: "₪333", over: true, progress: 1 });
@@ -49,9 +49,16 @@ describe("budgetCopy — during the trip", () => {
     const c = copy(22000);
     expect(c.lines).toEqual([
       "עברתם את התקציב ב-₪1,000.",
-      "היום חרגתם ב-₪1,000.",
+      "היום: הוצאתם ₪1,000 מתוך ₪0, חרגתם ב-₪1,000.",
       "בקצב הזה תחרגו בכ-₪3,000. התקציב כבר נוצל.",
     ]);
+  });
+
+  test("negative allowance is shown as ₪0", () => {
+    // allowed = (21,000 − 22,000) / 3 < 0 → today is over by the whole ₪1,000
+    const c = copy(21000);
+    expect(c.lines[1]).toBe("היום: הוצאתם ₪1,000 מתוך ₪0, חרגתם ב-₪1,000.");
+    expect(c.ring).toMatchObject({ caption: "חרגתם", amount: "₪1,000", over: true });
   });
 
   test("last day wording", () => {
