@@ -39,6 +39,11 @@ type Props = {
 };
 
 const CATEGORY_ORDER = Object.keys(CATEGORY_LABELS);
+const PREPAID_GROUPS = [
+  { key: "beforeTrip", label: "לפני הטיול" },
+  { key: "upcoming", label: "לימים הבאים" },
+  { key: "afterTrip", label: "אחרי הטיול" },
+] as const;
 const catColor = (c: string) => CATEGORY_COLORS[c] ?? "var(--chart-6)";
 const catLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
 
@@ -73,7 +78,7 @@ function DailySpendBody({ expenses, startDate, endDate, budget, currency }: Prop
     () => computePace({ expenses, start: startDate, end: endDate, today, budget }),
     [expenses, startDate, endDate, today, budget],
   );
-  const prepaid = useMemo(() => prepaidExpenses(expenses, startDate, endDate), [expenses, startDate, endDate]);
+  const prepaid = useMemo(() => prepaidExpenses(expenses, startDate, endDate, today), [expenses, startDate, endDate, today]);
   const cities = useMemo(() => tripCities(cityByDate), [cityByDate]);
   const categories = useMemo(
     () => categoriesPresent([Object.fromEntries(expenses.map((e) => [e.category, 1]))], CATEGORY_ORDER),
@@ -106,12 +111,19 @@ function DailySpendBody({ expenses, startDate, endDate, budget, currency }: Prop
           >
             <span className="flex-1 min-w-0">
               <span className="block text-sm font-medium">שולם מראש</span>
-              <span className="block text-xs text-muted-foreground">{prepaid.items.length} פריטים מחוץ לתאריכי הטיול · לא נכלל בממוצע</span>
+              <span className="block text-xs text-muted-foreground">{prepaid.items.length === 1 ? "פריט אחד" : `${prepaid.items.length} פריטים`} לפני הטיול או לימים הבאים · לא נכלל בממוצע</span>
             </span>
             <span className="text-sm font-semibold tabular-nums"><bdi>{formatMoney(prepaid.total, currency)}</bdi></span>
             <ChevronDown size={16} className={`shrink-0 transition-transform ${prepaidOpen ? "rotate-180" : ""}`} />
           </button>
-          {prepaidOpen && <ExpenseList items={prepaid.items} currency={currency} showDate />}
+          {prepaidOpen && PREPAID_GROUPS.map(({ key, label }) =>
+            prepaid.groups[key].length > 0 ? (
+              <div key={key}>
+                <div className="border-t border-border px-3 pt-2 pb-1 text-xs font-medium text-muted-foreground">{label}</div>
+                <ExpenseList items={prepaid.groups[key]} currency={currency} showDate />
+              </div>
+            ) : null,
+          )}
         </div>
       )}
 

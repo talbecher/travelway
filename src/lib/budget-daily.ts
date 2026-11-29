@@ -97,7 +97,7 @@ export type PaceStatus = "good" | "warn" | "over";
 
 export type Pace = {
   phase: PacePhase;
-  /** Expenses dated inside the trip (prepaid excluded). */
+  /** Expenses dated inside the trip and on or before today (the average's numerator). */
   inTripTotal: number;
   /** Every expense, prepaid included. */
   totalSpent: number;
@@ -105,7 +105,7 @@ export type Pace = {
   passedDays: number;
   /** Trip days from today (inclusive) to the end. */
   daysLeft: number;
-  /** inTripTotal / passedDays; null before the trip. */
+  /** inTripTotal / passedDays; null before the trip. Expenses dated after today never count. */
   average: number | null;
   /** (budget − totalSpent) / daysLeft; null without budget or after the trip. */
   allowed: number | null;
@@ -132,14 +132,15 @@ export function computePace(args: {
   budget: number;
 }): Pace {
   const span = tripSpan(args.start, args.end);
+  const t = isoToDayNum(args.today);
   let totalSpent = 0;
   let inTripTotal = 0;
   for (const x of args.expenses) {
     const a = amountOf(x);
     totalSpent += a;
-    if (inSpan(x.expense_date, span)) inTripTotal += a;
+    const n = isoToDayNum(x.expense_date);
+    if (t != null && n != null && n <= t && inSpan(x.expense_date, span)) inTripTotal += a;
   }
-  const t = isoToDayNum(args.today);
   if (!span || t == null) {
     return { phase: "unknown", inTripTotal, totalSpent, passedDays: 0, daysLeft: 0, average: null, allowed: null, status: null };
   }
@@ -153,18 +154,33 @@ export function computePace(args: {
 
 // ---------------------------------------------------------------- prepaid
 
-/** Expenses dated outside the trip (e.g. flights and hotels booked months before). */
+export type PrepaidGroup = "beforeTrip" | "upcoming" | "afterTrip";
+
+/**
+ * Everything the average leaves out: expenses dated before the trip, after
+ * today (e.g. hotels booked for later days), or after the trip ended. Each
+ * group is sorted by date. Without trip dates nothing is prepaid.
+ */
 export function prepaidExpenses<T extends DailyExpenseInput>(
   expenses: T[],
   start: string | null | undefined,
   end: string | null | undefined,
-): { items: T[]; total: number } {
+  today: string,
+): { items: T[]; total: number; groups: Record<PrepaidGroup, T[]> } {
   const span = tripSpan(start, end);
-  if (!span) return { items: [], total: 0 };
-  const items = expenses
-    .filter((x) => !inSpan(x.expense_date, span))
-    .sort((a, b) => (a.expense_date < b.expense_date ? -1 : a.expense_date > b.expense_date ? 1 : 0));
-  return { items, total: items.reduce((s, x) => s + amountOf(x), 0) };
+  const t = isoToDayNum(today);
+  const groups: Record<PrepaidGroup, T[]> = { beforeTrip: [], upcoming: [], afterTrip: [] };
+  if (!span || t == null) return { items: [], total: 0, groups };
+  for (const x of expenses) {
+    const n = isoToDayNum(x.expense_date);
+    if (n == null || n < span.s) groups.beforeTrip.push(x);
+    else if (n > t) groups.upcoming.push(x);
+    else if (n > span.e) groups.afterTrip.push(x);
+  }
+  const byDate = (a: T, b: T) => (a.expense_date < b.expense_date ? -1 : a.expense_date > b.expense_date ? 1 : 0);
+  for (const g of Object.values(groups)) g.sort(byDate);
+  const items = [...groups.beforeTrip, ...groups.upcoming, ...groups.afterTrip];
+  return { items, total: items.reduce((s, x) => s + amountOf(x), 0), groups };
 }
 
 // ---------------------------------------------------------------- day rows

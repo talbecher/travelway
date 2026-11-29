@@ -63,20 +63,26 @@ describe("cities", () => {
 describe("pace", () => {
   const start = "2026-11-17";
   const end = "2026-12-01"; // 15 days
-  // Regression for the #27 average: future-dated in-trip expenses (e.g. a hotel
-  // booked for day 15) must count in the average, prepaid ones must not.
+  // An in-trip expense dated after today (hotel booked for day 15) is excluded
+  // from the average, like prepaid ones; it still counts against the budget.
   const expenses = [ex("2026-09-01", 10881, "transport"), ex("2026-11-17", 1000), ex("2026-11-29", 2000), ex("2026-12-01", 3000, "accommodation")];
 
-  test("average = in-trip expenses / passed days incl. today; allowed = (budget − all) / days left incl. today", () => {
+  test("average = in-trip expenses up to today / passed days incl. today; allowed = (budget − all) / days left incl. today", () => {
     const p = computePace({ expenses, start, end, today: "2026-11-29", budget: 30000 });
     expect(p.phase).toBe("during");
     expect(p.passedDays).toBe(13);
     expect(p.daysLeft).toBe(3);
-    expect(p.inTripTotal).toBe(6000);
+    expect(p.inTripTotal).toBe(3000);
     expect(p.totalSpent).toBe(16881);
-    expect(p.average).toBeCloseTo(6000 / 13);
+    expect(p.average).toBeCloseTo(3000 / 13);
     expect(p.allowed).toBeCloseTo((30000 - 16881) / 3);
     expect(p.status).toBe("good");
+  });
+  test("future-dated in-trip expense enters the average once its day arrives", () => {
+    const p = computePace({ expenses, start, end, today: "2026-12-01", budget: 30000 });
+    expect(p.inTripTotal).toBe(6000);
+    expect(p.average).toBeCloseTo(6000 / 15);
+    expect(p.daysLeft).toBe(1);
   });
   test("no budget: average only", () => {
     const p = computePace({ expenses, start, end, today: "2026-11-29", budget: 0 });
@@ -108,13 +114,30 @@ describe("pace", () => {
 });
 
 describe("prepaidExpenses", () => {
-  test("items outside the trip, sorted by date", () => {
-    const r = prepaidExpenses([ex("2026-12-10", 3), ex("2026-11-20", 5), ex("2026-10-01", 1000)], "2026-11-17", "2026-12-01");
-    expect(r.items.map((x) => x.expense_date)).toEqual(["2026-10-01", "2026-12-10"]);
-    expect(r.total).toBe(1003);
+  const start = "2026-11-17";
+  const end = "2026-12-01";
+  const list = [ex("2026-12-10", 3), ex("2026-11-20", 5), ex("2026-10-01", 1000), ex("2026-11-30", 70, "accommodation"), ex("2026-09-15", 20)];
+
+  test("before the trip and after today, grouped and sorted", () => {
+    const r = prepaidExpenses(list, start, end, "2026-11-29");
+    expect(r.groups.beforeTrip.map((x) => x.expense_date)).toEqual(["2026-09-15", "2026-10-01"]);
+    expect(r.groups.upcoming.map((x) => x.expense_date)).toEqual(["2026-11-30", "2026-12-10"]);
+    expect(r.groups.afterTrip).toEqual([]);
+    expect(r.items).toHaveLength(4);
+    expect(r.total).toBe(1093);
+  });
+  test("matches the pace split: average part + prepaid = total", () => {
+    const today = "2026-11-29";
+    const p = computePace({ expenses: list, start, end, today, budget: 0 });
+    expect(p.inTripTotal + prepaidExpenses(list, start, end, today).total).toBe(p.totalSpent);
+  });
+  test("after the trip, expenses dated past the end but not after today are their own group", () => {
+    const r = prepaidExpenses(list, start, end, "2026-12-20");
+    expect(r.groups.afterTrip.map((x) => x.expense_date)).toEqual(["2026-12-10"]);
+    expect(r.groups.upcoming).toEqual([]);
   });
   test("no trip dates → nothing is prepaid", () => {
-    expect(prepaidExpenses([ex("2026-10-01", 1)], null, null)).toEqual({ items: [], total: 0 });
+    expect(prepaidExpenses([ex("2026-10-01", 1)], null, null, "2026-11-29").items).toEqual([]);
   });
 });
 
