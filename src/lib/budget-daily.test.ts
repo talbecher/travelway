@@ -350,3 +350,30 @@ describe("dayTone / compactAmount", () => {
     expect(compactAmount(-1300)).toBe("-1.3K");
   });
 });
+
+describe("computeOutlook — lodging is not projected twice", () => {
+  // Days 11-17..11-29: food 700 + lodging 300 each (avg 1,000 = 700 other + 300 lodging).
+  // 11-30 lodging already booked (300); 12-01 has none yet.
+  const start = "2026-11-17";
+  const end = "2026-12-01";
+  const list = [];
+  for (let d = 17; d <= 29; d++) {
+    list.push(ex(`2026-11-${d}`, 700, "food"), ex(`2026-11-${d}`, 300, "accommodation"));
+  }
+  list.push(ex("2026-11-30", 300, "accommodation"));
+  const o = computeOutlook({ expenses: list, start, end, today: "2026-11-29", budget: 20000 });
+
+  test("future days get the non-lodging average; lodging only where none is booked", () => {
+    expect(o.pace.totalSpent).toBe(13300);
+    // 13,300 + max(0, 700 − 700) + 700 × 2 + 300 × 1 (12-01 only)
+    expect(o.projected).toBeCloseTo(15000);
+    // #30: 13,300 + 0 + 1,000 × 2 — 11-30's booked night counted again
+    expect(o.projectedNaive).toBeCloseTo(15300);
+  });
+  test("status thresholds use 5% of the budget", () => {
+    expect(computeOutlook({ expenses: list, start, end, today: "2026-11-29", budget: 15000 }).status).toBe("good");
+    expect(computeOutlook({ expenses: list, start, end, today: "2026-11-29", budget: 14500 }).status).toBe("warn"); // gap 500 ≤ 725
+    expect(computeOutlook({ expenses: list, start, end, today: "2026-11-29", budget: 14000 }).status).toBe("over"); // gap 1,000 > 700
+    expect(computeOutlook({ expenses: list, start, end, today: "2026-11-29", budget: 0 }).status).toBeNull();
+  });
+});

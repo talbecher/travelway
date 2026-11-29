@@ -392,8 +392,19 @@ export type Outlook = {
   allowedPerDay: number | null;
   /** allowedPerDay − todaySpent; negative = over by that much. */
   remainingToday: number | null;
-  /** totalSpent + max(0, avg − todaySpent) + avg × days after today. Null before the trip. */
+  /**
+   * Expected trip total. totalSpent (prepaid and future-dated lodging included)
+   * plus, for today and each later day: the non-lodging daily average (today:
+   * only what is left of it), and the lodging daily average only for days that
+   * have no lodging expense recorded yet. Null before the trip.
+   */
   projected: number | null;
+  /** The #30 formula (one average incl. lodging for every remaining day), kept for comparison. */
+  projectedNaive: number | null;
+  /** Daily spend from today on that lands exactly on the budget (gap = 0). */
+  requiredPerDay: number | null;
+  /** good: gap ≤ 0 · warn: gap ≤ 5% of budget · over: more. Null without budget/projection. */
+  status: "good" | "warn" | "over" | null;
   /** projected − budget. */
   gap: number | null;
   /** gap ÷ days left including today, only when over. */
@@ -404,6 +415,11 @@ export type Outlook = {
   timePct: number | null;
   tripDays: number;
 };
+
+/** The expense category that holds lodging. */
+export const LODGING_CATEGORY = "accommodation";
+/** "A bit over" goes up to this share of the budget. */
+export const STATUS_WARN_SHARE = 0.05;
 
 export function computeOutlook(args: {
   expenses: DailyExpenseInput[];
@@ -423,18 +439,48 @@ export function computeOutlook(args: {
   const allowedPerDay = hasBudget && during && pace.daysLeft > 0 ? (args.budget - (pace.totalSpent - todaySpent)) / pace.daysLeft : null;
   const remainingToday = allowedPerDay != null ? allowedPerDay - todaySpent : null;
   let projected: number | null = null;
-  if (pace.phase === "after") projected = pace.totalSpent;
-  else if (during && pace.average != null) {
-    projected = pace.totalSpent + Math.max(0, pace.average - todaySpent) + pace.average * Math.max(0, pace.daysLeft - 1);
+  let projectedNaive: number | null = null;
+  if (pace.phase === "after") projected = projectedNaive = pace.totalSpent;
+  else if (during && pace.average != null && span && t != null) {
+    const daysAfter = Math.max(0, pace.daysLeft - 1);
+    projectedNaive = pace.totalSpent + Math.max(0, pace.average - todaySpent) + pace.average * daysAfter;
+    // Split the average so lodging already booked for coming nights is not counted twice.
+    let pastLodging = 0;
+    let todayOther = 0;
+    const lodgedDays = new Set<number>();
+    for (const x of args.expenses) {
+      const n = isoToDayNum(x.expense_date);
+      if (n == null || n < span.s || n > span.e) continue;
+      const lodging = x.category === LODGING_CATEGORY;
+      if (lodging && n >= t) lodgedDays.add(n);
+      if (n > t) continue;
+      if (lodging) pastLodging += amountOf(x);
+      else if (n === t) todayOther += amountOf(x);
+    }
+    const lodgingAvg = pastLodging / pace.passedDays;
+    const otherAvg = pace.average - lodgingAvg;
+    const unlodged = pace.daysLeft - lodgedDays.size;
+    projected = pace.totalSpent + Math.max(0, otherAvg - todayOther) + otherAvg * daysAfter + lodgingAvg * Math.max(0, unlodged);
   }
   const gap = hasBudget && projected != null ? projected - args.budget : null;
   const savePerDay = gap != null && gap > 0 && during && pace.daysLeft > 0 ? gap / pace.daysLeft : null;
+  let requiredPerDay: number | null = null;
+  if (hasBudget && during && allowedPerDay != null) {
+    // Spending X a day from today: if today is still under X, X = allowedPerDay; otherwise
+    // today is fixed and the rest is spread over the days after it.
+    const daysAfter = pace.daysLeft - 1;
+    requiredPerDay = todaySpent <= allowedPerDay ? allowedPerDay : daysAfter > 0 ? (args.budget - pace.totalSpent) / daysAfter : null;
+  }
+  const status = gap == null ? null : gap <= 0 ? "good" : gap <= args.budget * STATUS_WARN_SHARE + 1e-9 ? "warn" : "over";
   return {
     pace,
     todaySpent,
     allowedPerDay,
     remainingToday,
     projected,
+    projectedNaive,
+    requiredPerDay,
+    status,
     gap,
     savePerDay,
     spentPct: hasBudget ? pace.totalSpent / args.budget : null,

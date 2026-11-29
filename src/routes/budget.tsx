@@ -69,7 +69,7 @@ function Budget() {
   </div>;
 
   return (
-    <div className="budget-page pt-2 pb-2 flex flex-col gap-3">
+    <div className="budget-page pt-1 flex flex-col gap-2">
       <header className="flex items-center justify-between gap-2 shrink-0">
         <h1>תקציב</h1>
         <div className="flex items-center gap-2">

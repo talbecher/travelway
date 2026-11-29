@@ -1,5 +1,5 @@
 import { useMemo, useState, type ReactNode } from "react";
-import { ChevronLeft, ChevronRight } from "lucide-react";
+import { BedDouble, ChevronLeft, ChevronRight } from "lucide-react";
 import { useQuery } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { BottomSheet } from "@/components/BottomSheet";
@@ -24,12 +24,12 @@ import {
   type CategoryStat,
   type CityStat,
   type DailyExpenseInput,
+  LODGING_CATEGORY,
   type DayTone,
-  type Outlook,
-  type Pace,
   type PrepaidGroup,
   type TripDay,
 } from "@/lib/budget-daily";
+import { budgetCopy, daySentence, topCategoriesSentence, TONE_NAME, type BudgetCopy, type CopyStatus } from "@/lib/budget-copy";
 
 export type OverviewExpense = DailyExpenseInput & { id: string; amount_ils: number };
 
@@ -60,7 +60,6 @@ const catColor = (c: string) => CATEGORY_COLORS[c] ?? "var(--chart-6)";
 const catLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
 /** Card and calendar amounts are whole shekels; single expense rows keep agorot. */
 const whole = (n: number, currency: string) => formatMoney(Math.round(n), currency);
-const pct = (x: number) => `${Math.round(x * 100)}%`;
 const byDateDesc = (a: DailyExpenseInput, b: DailyExpenseInput) => (a.expense_date < b.expense_date ? 1 : a.expense_date > b.expense_date ? -1 : 0);
 
 const PREPAID_GROUPS: { key: PrepaidGroup; label: string }[] = [
@@ -76,7 +75,6 @@ const TONE_CELL: Record<DayTone, string> = {
   future: "bg-muted/60 text-muted-foreground",
   neutral: "bg-card text-foreground border border-border",
 };
-const TONE_LABEL: Record<DayTone, string> = { good: "ביעד", warn: "עד 15% מעל", over: "מעל", future: "עוד לא", neutral: "" };
 const LEGEND: DayTone[] = ["good", "warn", "over", "future"];
 
 /** Dates of itinerary days that contain a flight entry (read-only). */
@@ -135,8 +133,8 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
   const selectedDay = days.find((d) => d.date === selectedDate) ?? null;
 
   return (
-    <div className="flex flex-col gap-3">
-      <TopCard outlook={outlook} pace={outlook.pace} budget={budget} currency={currency} />
+    <div className="flex flex-col gap-2">
+      <TopCard copy={budgetCopy(outlook, budget, (n) => formatMoney(n, currency))} />
 
       {expenses.length === 0 ? (
         empty
@@ -144,16 +142,18 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
         <>
           {days.length > 0 && (
             <section className="rounded-2xl border border-border bg-card p-3" aria-label="ימי הטיול">
-              <div className="flex items-baseline justify-between gap-2 mb-2">
-                <h2 className="text-sm font-semibold">{days.length} ימי הטיול</h2>
+              <div className="flex items-baseline justify-between gap-2 mb-1.5">
+                <h2 className="text-sm font-semibold">איך עברו הימים</h2>
+{target != null && (
                 <ul className="flex items-center gap-2 text-[10px] text-muted-foreground whitespace-nowrap" aria-label="מקרא">
                   {LEGEND.map((t) => (
                     <li key={t} className="inline-flex items-center gap-1">
                       <span aria-hidden className={`inline-block w-2.5 h-2.5 rounded-sm ${TONE_CELL[t]}`} />
-                      {TONE_LABEL[t]}
+                      {TONE_NAME[t]}
                     </li>
                   ))}
                 </ul>
+                )}
               </div>
               <div className="grid grid-cols-7 gap-1">
                 {days.map((d) => (
@@ -173,21 +173,22 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
           )}
 
           <section className="rounded-2xl border border-border bg-card p-3" aria-label="על מה הלך הכסף">
-            <h2 className="text-sm font-semibold mb-2">על מה הלך הכסף</h2>
-            <CategoryBar cats={cats} />
-            <ul className="mt-2 grid grid-cols-3 gap-x-2 gap-y-1 text-xs">
-              {(() => {
-                const total = cats.reduce((s, c) => s + c.total, 0);
-                return cats.map((c) => (
-                  <li key={c.category} className="flex items-center gap-1.5 min-w-0">
-                    <span aria-hidden className="inline-block w-2.5 h-2.5 rounded-full shrink-0" style={{ background: catColor(c.category) }} />
-                    <span className="truncate">{catLabel(c.category)}</span>
-                    <span className="tabular-nums text-muted-foreground ms-auto">{total > 0 ? pct(c.total / total) : "0%"}</span>
-                  </li>
-                ));
-              })()}
+            <h2 className="text-sm font-semibold">על מה הלך הכסף</h2>
+            {(() => {
+              const sentence = topCategoriesSentence(cats, catLabel);
+              return sentence && <p className="mb-1.5 text-[13px] text-muted-foreground">{sentence}</p>;
+            })()}
+            <CategoryBar cats={cats} currency={currency} />
+            <ul className="mt-1.5 grid grid-cols-2 gap-x-5 gap-y-0.5 text-xs">
+              {cats.map((c) => (
+                <li key={c.category} className="flex items-center gap-1 min-w-0">
+                  <span aria-hidden className="inline-block w-2 h-2 rounded-full shrink-0" style={{ background: catColor(c.category) }} />
+                  <span className="truncate">{catLabel(c.category)}</span>
+                  <bdi className="tabular-nums font-medium ms-auto whitespace-nowrap">{whole(c.total, currency)}</bdi>
+                </li>
+              ))}
             </ul>
-            <div className="mt-1 flex items-center justify-between gap-2 text-xs">
+            <div className="flex items-center justify-between gap-2 text-xs">
               <button type="button" onClick={() => setSheet({ kind: "breakdown", tab: "categories" })} className="min-h-11 inline-flex items-center gap-0.5 font-medium">
                 קטגוריות · ערים <ChevronLeft size={14} aria-hidden />
               </button>
@@ -219,100 +220,50 @@ export function BudgetOverview<T extends OverviewExpense>({ expenses, startDate,
 
 // ---------------------------------------------------------------- top card
 
-function TopCard({ outlook, pace, budget, currency }: { outlook: Outlook; pace: Pace; budget: number; currency: string }) {
-  const card = "rounded-2xl bg-slate-900 text-slate-50 ring-1 ring-slate-900 dark:bg-slate-950 dark:ring-slate-700 p-4";
-  const timePct = outlook.timePct;
+const STATUS_TEXT: Record<CopyStatus, string> = {
+  good: "text-emerald-300",
+  warn: "text-amber-300",
+  over: "text-red-300",
+  neutral: "text-slate-50",
+};
+const STATUS_STROKE: Record<CopyStatus, string> = {
+  good: "#6ee7b7", // emerald-300
+  warn: "#fcd34d", // amber-300
+  over: "#fca5a5", // red-300
+  neutral: "#cbd5e1", // slate-300
+};
 
-  if (budget <= 0) {
-    return (
-      <section className={card} aria-label="סיכום הוצאות">
-        <div className="grid grid-cols-2 gap-3">
-          <div>
-            <div className="text-xs text-slate-300">הוצאנו</div>
-            <div className="text-2xl font-semibold tabular-nums"><bdi>{whole(pace.totalSpent, currency)}</bdi></div>
-          </div>
-          <div>
-            <div className="text-xs text-slate-300">ממוצע ליום</div>
-            <div className="text-2xl font-semibold tabular-nums"><bdi>{pace.average != null ? whole(pace.average, currency) : "—"}</bdi></div>
-          </div>
-        </div>
-        {timePct != null && (
-          <>
-            <MoneyTimeBar spentPct={null} timePct={timePct} />
-            <p className="mt-1.5 text-xs text-slate-300">עברו {pct(timePct)} מהטיול</p>
-          </>
-        )}
-      </section>
-    );
-  }
-
-  const gap = outlook.gap;
-  const over = gap != null && gap > 0;
-  const tagCls = gap == null
-    ? ""
-    : !over
-      ? "bg-emerald-400/15 text-emerald-300"
-      : gap <= budget * 0.15
-        ? "bg-amber-400/15 text-amber-300"
-        : "bg-red-400/15 text-red-300";
-
+/** Dark summary card in plain sentences; one status colour for ring and title. */
+function TopCard({ copy }: { copy: BudgetCopy }) {
+  const [first, ...rest] = copy.lines;
   return (
-    <section className={card} aria-label="מצב מול היעד">
-      <div className="flex items-center gap-4">
-        {pace.phase === "during" && outlook.allowedPerDay != null && (
-          <TodayRing spent={outlook.todaySpent} allowed={outlook.allowedPerDay} remaining={outlook.remainingToday ?? 0} currency={currency} />
-        )}
+    <section
+      className="rounded-2xl bg-slate-900 text-slate-50 ring-1 ring-slate-900 dark:bg-slate-950 dark:ring-slate-700 px-3.5 py-3"
+      aria-label="מצב התקציב"
+    >
+      <div className="flex items-center gap-3">
+        {copy.ring && <TodayRing ring={copy.ring} status={copy.status} />}
         <div className="min-w-0 flex-1">
-          {pace.phase === "before" ? (
-            <>
-              <div className="text-xs text-slate-300">הטיול עוד לא התחיל</div>
-              <div className="text-2xl font-semibold tabular-nums"><bdi>{whole(budget - pace.totalSpent, currency)}</bdi></div>
-              <div className="text-xs text-slate-300">נשאר מ-<bdi>{whole(budget, currency)}</bdi>{pace.allowed != null && <> · <bdi>{whole(Math.max(0, pace.allowed), currency)}</bdi> ליום</>}</div>
-            </>
-          ) : outlook.projected != null ? (
-            <>
-              <div className="text-xs text-slate-300">{pace.phase === "after" ? "סיימתם ב-" : "בקצב הנוכחי תסיימו ב-"}</div>
-              <div className="text-3xl font-semibold tabular-nums leading-tight"><bdi>{whole(outlook.projected, currency)}</bdi></div>
-              {gap != null && (
-                <span className={`mt-1 inline-block rounded-full px-2 py-0.5 text-xs font-medium ${tagCls}`}>
-                  ≈ <bdi>{whole(Math.abs(gap), currency)}</bdi> {over ? "מעל היעד" : "מתחת ליעד"}
-                </span>
-              )}
-              {outlook.savePerDay != null && (
-                <p className="mt-1 text-xs text-slate-200">חסכו ~<bdi>{whole(outlook.savePerDay, currency)}</bdi> ליום ותעמדו ביעד</p>
-              )}
-            </>
-          ) : (
-            <div className="text-sm text-slate-300">כדי לראות תחזית צריך להגדיר תאריכי טיול.</div>
-          )}
+          {copy.title && <h2 className={`text-2xl font-bold leading-tight ${STATUS_TEXT[copy.status]}`}>{copy.title}</h2>}
+          {first && <p className={`text-[13px] leading-snug text-slate-100 ${copy.title ? "mt-0.5" : ""}`}>{first}</p>}
         </div>
       </div>
-      {outlook.spentPct != null && (
-        <>
-          <MoneyTimeBar spentPct={outlook.spentPct} timePct={timePct} />
-          <p className="mt-1.5 text-xs text-slate-300 truncate">
-            הוצאתם {pct(outlook.spentPct)} מ-<bdi>{whole(budget, currency)}</bdi>
-            {timePct != null && <> | עברו {pct(timePct)} מהטיול</>}
-          </p>
-        </>
+      {rest.length > 0 && (
+        <div className="mt-2 space-y-0.5 text-[13px] leading-snug text-slate-100">
+          {rest.map((l) => <p key={l}>{l}</p>)}
+        </div>
       )}
     </section>
   );
 }
 
-function TodayRing({ spent, allowed, remaining, currency }: { spent: number; allowed: number; remaining: number; currency: string }) {
-  const size = 104;
-  const stroke = 10;
+function TodayRing({ ring, status }: { ring: NonNullable<BudgetCopy["ring"]>; status: CopyStatus }) {
+  const size = 80;
+  const stroke = 8;
   const r = (size - stroke) / 2;
   const c = 2 * Math.PI * r;
-  const overBy = remaining < 0 ? -remaining : 0;
-  const progress = allowed > 0 ? Math.min(1, Math.max(0, spent / allowed)) : spent > 0 ? 1 : 0;
-  const color = overBy > 0 ? "#f87171" : "#34d399"; // red-400 / emerald-400 on the dark card
-  const label = overBy > 0
-    ? `היום: מעל ב-${whole(overBy, currency)} (הוצאתם ${whole(spent, currency)} מתוך ${whole(allowed, currency)})`
-    : `היום: נשאר ${whole(remaining, currency)} מתוך ${whole(allowed, currency)}`;
   return (
-    <div className="relative shrink-0" style={{ width: size, height: size }} role="img" aria-label={label}>
+    <div className="relative shrink-0" style={{ width: size, height: size }} role="img" aria-label={ring.ariaLabel}>
       <svg width={size} height={size} viewBox={`0 0 ${size} ${size}`} aria-hidden>
         <circle cx={size / 2} cy={size / 2} r={r} fill="none" stroke="rgba(255,255,255,0.15)" strokeWidth={stroke} />
         <circle
@@ -320,55 +271,39 @@ function TodayRing({ spent, allowed, remaining, currency }: { spent: number; all
           cy={size / 2}
           r={r}
           fill="none"
-          stroke={color}
+          stroke={STATUS_STROKE[status]}
           strokeWidth={stroke}
           strokeLinecap="round"
-          strokeDasharray={`${c * progress} ${c}`}
+          strokeDasharray={`${c * ring.progress} ${c}`}
           transform={`rotate(-90 ${size / 2} ${size / 2})`}
         />
       </svg>
-      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-3">
-        {overBy > 0 ? (
-          <>
-            <span className="text-[11px] text-red-300">מעל ב-</span>
-            <span className="text-base font-semibold tabular-nums text-red-300"><bdi>{whole(overBy, currency)}</bdi></span>
-          </>
-        ) : (
-          <>
-            <span className="text-base font-semibold tabular-nums"><bdi>{whole(remaining, currency)}</bdi></span>
-            <span className="text-[11px] leading-tight text-slate-300">נשאר להיום</span>
-          </>
-        )}
+      <div className="absolute inset-0 flex flex-col items-center justify-center text-center px-2.5">
+        <span className={`text-[11px] leading-tight ${ring.over ? "text-red-300" : "text-slate-300"}`}>{ring.caption}</span>
+        <span className={`text-base font-semibold tabular-nums ${ring.over ? "text-red-300" : ""}`}><bdi>{ring.amount}</bdi></span>
       </div>
-    </div>
-  );
-}
-
-/** Spent share of the budget, with a marker at the elapsed share of the trip. Grows from the right. */
-function MoneyTimeBar({ spentPct, timePct }: { spentPct: number | null; timePct: number | null }) {
-  const fill = spentPct ?? timePct ?? 0;
-  const ahead = spentPct != null && timePct != null && spentPct > timePct;
-  const fillCls = spentPct == null ? "bg-slate-300" : spentPct > 1 ? "bg-red-400" : ahead ? "bg-amber-400" : "bg-emerald-400";
-  const label = spentPct != null
-    ? `הוצאתם ${pct(spentPct)} מהתקציב${timePct != null ? `, עברו ${pct(timePct)} מהטיול` : ""}`
-    : `עברו ${pct(timePct ?? 0)} מהטיול`;
-  return (
-    <div dir="rtl" className="relative mt-3 h-2.5 rounded-full bg-white/15" role="img" aria-label={label}>
-      <div className={`absolute inset-y-0 right-0 rounded-full ${fillCls}`} style={{ width: `${Math.min(100, fill * 100)}%` }} />
-      {spentPct != null && timePct != null && (
-        <div className="absolute -top-1 -bottom-1 w-0.5 rounded bg-white" style={{ right: `calc(${Math.min(100, timePct * 100)}% - 1px)` }} aria-hidden />
-      )}
     </div>
   );
 }
 
 // ---------------------------------------------------------------- calendar
 
+const hasLodging = (day: TripDay) => day.items.some((e) => e.category === LODGING_CATEGORY);
+
 function DayCell({ day, tone, selected, onClick }: { day: TripDay; tone: DayTone; selected: boolean; onClick: () => void }) {
   const dom = Number(day.date.slice(8, 10));
   const showFlight = day.isFlight && day.total <= 0;
-  const status = TONE_LABEL[tone];
-  const aria = `יום ${day.dayNumber}, ${shortDayLabel(day.date)}${day.total > 0 ? `, ${Math.round(day.total)}` : ""}${status ? `, ${status}` : ""}${day.isToday ? ", היום" : ""}${showFlight ? ", טיסה" : ""}`;
+  const lodged = day.isFuture && hasLodging(day);
+  const status = TONE_NAME[tone];
+  const aria = [
+    `יום ${day.dayNumber}`,
+    shortDayLabel(day.date),
+    !day.isFuture && day.total > 0 ? String(Math.round(day.total)) : "",
+    status,
+    day.isToday ? "היום" : "",
+    showFlight ? "טיסה" : "",
+    lodged ? "לינה שולמה" : "",
+  ].filter(Boolean).join(", ");
   return (
     <button
       type="button"
@@ -379,31 +314,32 @@ function DayCell({ day, tone, selected, onClick }: { day: TripDay; tone: DayTone
         day.isToday ? "outline outline-2 outline-dashed outline-offset-1 outline-foreground" : ""
       } ${selected ? "ring-2 ring-[color:var(--accent)] ring-offset-1 ring-offset-card" : ""}`}
     >
-      <span className="text-[10px] opacity-80 tabular-nums">{dom}</span>
-      <span className="text-[11px] font-semibold tabular-nums">
-        {showFlight ? <span aria-hidden>✈</span> : day.total > 0 ? compactAmount(day.total) : <span aria-hidden className="opacity-50">·</span>}
-      </span>
+      <span className={`tabular-nums ${day.isFuture ? "text-xs font-medium" : "text-[10px] opacity-80"}`}>{dom}</span>
+      {day.isFuture ? (
+        lodged && (
+          <span role="img" aria-label="לינה שולמה" className="inline-flex">
+            <BedDouble size={13} aria-hidden />
+          </span>
+        )
+      ) : (
+        <span className="text-[11px] font-semibold tabular-nums">
+          {showFlight ? <span aria-hidden>✈</span> : day.total > 0 ? compactAmount(day.total) : <span aria-hidden className="opacity-50">·</span>}
+        </span>
+      )}
     </button>
   );
 }
 
 function SelectedDayLine({ day, target, currency, onOpen }: { day: TripDay; target: number | null; currency: string; onOpen: () => void }) {
-  const diff = target != null && !day.isFuture ? day.total - Math.max(0, target) : null;
+  const sentence = daySentence({ total: day.total, target, isFuture: day.isFuture, hasLodging: hasLodging(day) }, (n) => formatMoney(n, currency));
   return (
-    <div className="mt-2 flex items-center gap-2 rounded-xl bg-muted/50 ps-3 text-sm">
-      <div className="min-w-0 flex-1 py-1.5">
+    <div className="mt-1.5 flex items-center gap-2 rounded-xl bg-muted/50 ps-3 text-sm">
+      <div className="min-w-0 flex-1 py-1">
         <div className="font-medium truncate">
           יום {day.dayNumber} · {shortDayLabel(day.date)}
           {day.city && <> · <bdi className="text-muted-foreground font-normal">{day.city}</bdi></>}
         </div>
-        <div className="text-xs text-muted-foreground tabular-nums">
-          <bdi className="text-foreground font-semibold">{whole(day.total, currency)}</bdi>
-          {day.isFuture ? " · עוד לא" : diff != null && (
-            diff > 0
-              ? <> · <span className="text-red-700 dark:text-red-300"><bdi>{whole(diff, currency)}</bdi> מעל היעד</span></>
-              : <> · <span className="text-emerald-700 dark:text-emerald-300"><bdi>{whole(-diff, currency)}</bdi> מתחת ליעד</span></>
-          )}
-        </div>
+        <div className="text-xs text-muted-foreground">{sentence}</div>
       </div>
       <button type="button" onClick={onOpen} className="min-h-11 shrink-0 px-3 inline-flex items-center gap-0.5 text-xs font-medium">
         פירוט <ChevronLeft size={14} aria-hidden />
@@ -412,11 +348,11 @@ function SelectedDayLine({ day, target, currency, onOpen }: { day: TripDay; targ
   );
 }
 
-function CategoryBar({ cats }: { cats: CategoryStat[] }) {
+function CategoryBar({ cats, currency }: { cats: CategoryStat[]; currency: string }) {
   const total = cats.reduce((s, c) => s + c.total, 0);
-  const label = cats.map((c) => `${catLabel(c.category)} ${total > 0 ? pct(c.total / total) : "0%"}`).join(", ");
+  const label = cats.map((c) => `${catLabel(c.category)} ${whole(c.total, currency)}`).join(", ");
   return (
-    <div dir="rtl" className="flex h-3 w-full rounded-full overflow-hidden bg-muted" role="img" aria-label={`פילוח לפי קטגוריות: ${label}`}>
+    <div dir="rtl" className="flex h-2.5 w-full rounded-full overflow-hidden bg-muted" role="img" aria-label={`פילוח לפי קטגוריות: ${label}`}>
       {total > 0 && cats.map((c) => <span key={c.category} style={{ width: `${(c.total / total) * 100}%`, background: catColor(c.category) }} />)}
     </div>
   );
