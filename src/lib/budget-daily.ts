@@ -489,25 +489,24 @@ export function computeOutlook(args: {
   };
 }
 
-export type DayTone = "good" | "warn" | "over" | "future" | "neutral";
+/** Hebrew weekday names, Sunday first. */
+export const HEBREW_WEEKDAYS = ["יום ראשון", "יום שני", "יום שלישי", "יום רביעי", "יום חמישי", "יום שישי", "שבת"] as const;
 
-/** Calendar colour: future grey; passed day without spending neutral; else against the allowance (+15% = warn). */
-export function dayTone(total: number, allowed: number | null, isFuture: boolean): DayTone {
-  if (isFuture) return "future";
-  if (!(total > 0) || allowed == null) return "neutral";
-  const a = Math.max(0, allowed);
-  if (total <= a) return "good";
-  if (a > 0 && total / a <= PACE_WARN_RATIO + 1e-9) return "warn";
-  return "over";
+/**
+ * Full Hebrew weekday of a "YYYY-MM-DD" string, from civil-day arithmetic only
+ * (1970-01-01 was a Thursday), so no time zone can move it. Null when invalid.
+ */
+export function hebrewWeekday(iso: string): string | null {
+  const n = isoToDayNum(iso);
+  if (n == null) return null;
+  return HEBREW_WEEKDAYS[(((n + 4) % 7) + 7) % 7];
 }
 
-/** Short amount for calendar cells: 850, 1.3K, 13K, 1.2M. */
-export function compactAmount(n: number): string {
-  const v = Math.round(Math.abs(n));
-  const sign = n < 0 && v > 0 ? "-" : "";
-  const fmt = (x: number) => (Math.round(x * 10) / 10).toString();
-  if (v < 1000) return `${sign}${v}`;
-  if (v < 10_000) return `${sign}${fmt(v / 1000)}K`;
-  if (v < 1_000_000) return `${sign}${Math.round(v / 1000)}K`;
-  return `${sign}${fmt(v / 1_000_000)}M`;
+export type TargetDiff = { kind: "under" | "over" | "exact"; amount: number };
+
+/** Whole-unit difference of an amount from a daily target (negative target counts as 0). Null without a target. */
+export function targetDiff(amount: number, target: number | null): TargetDiff | null {
+  if (target == null) return null;
+  const d = Math.round(amount) - Math.round(Math.max(0, target));
+  return d === 0 ? { kind: "exact", amount: 0 } : d < 0 ? { kind: "under", amount: -d } : { kind: "over", amount: d };
 }

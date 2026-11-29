@@ -22,8 +22,8 @@ import {
   buildTripDays,
   isRealCityDay,
   computeOutlook,
-  dayTone,
-  compactAmount,
+  hebrewWeekday,
+  targetDiff,
 } from "./budget-daily";
 
 const ex = (expense_date, amount_ils, category = "food", id = `${expense_date}-${amount_ils}-${category}`) => ({ id, expense_date, amount_ils, category });
@@ -330,24 +330,30 @@ describe("computeOutlook", () => {
   });
 });
 
-describe("dayTone / compactAmount", () => {
-  test("tones", () => {
-    expect(dayTone(100, 100, false)).toBe("good");
-    expect(dayTone(115, 100, false)).toBe("warn");
-    expect(dayTone(116, 100, false)).toBe("over");
-    expect(dayTone(0, 100, false)).toBe("neutral");
-    expect(dayTone(500, 100, true)).toBe("future");
-    expect(dayTone(50, null, false)).toBe("neutral");
-    expect(dayTone(50, -10, false)).toBe("over");
+describe("hebrewWeekday / targetDiff", () => {
+  test("weekday from the date string only", () => {
+    expect(hebrewWeekday("2026-11-29")).toBe("יום ראשון");
+    expect(hebrewWeekday("2026-11-28")).toBe("שבת");
+    expect(hebrewWeekday("2026-12-04")).toBe("יום שישי");
+    expect(hebrewWeekday("1970-01-01")).toBe("יום חמישי");
+    expect(hebrewWeekday("1969-12-31")).toBe("יום רביעי");
+    expect(hebrewWeekday("2024-02-29")).toBe("יום חמישי");
+    expect(hebrewWeekday("nope")).toBeNull();
   });
-  test("compact amounts", () => {
-    expect(compactAmount(0)).toBe("0");
-    expect(compactAmount(849.6)).toBe("850");
-    expect(compactAmount(1300)).toBe("1.3K");
-    expect(compactAmount(1000)).toBe("1K");
-    expect(compactAmount(12_600)).toBe("13K");
-    expect(compactAmount(1_250_000)).toBe("1.3M");
-    expect(compactAmount(-1300)).toBe("-1.3K");
+  test("same weekday whatever the process time zone", () => {
+    const tz = process.env.TZ;
+    for (const zone of ["Pacific/Kiritimati", "Pacific/Pago_Pago", "Asia/Jerusalem"]) {
+      process.env.TZ = zone;
+      expect(hebrewWeekday("2026-11-29")).toBe("יום ראשון");
+    }
+    process.env.TZ = tz;
+  });
+  test("difference from the daily target", () => {
+    expect(targetDiff(800, 1000)).toEqual({ kind: "under", amount: 200 });
+    expect(targetDiff(1250.4, 1000)).toEqual({ kind: "over", amount: 250 });
+    expect(targetDiff(1000, 1000.2)).toEqual({ kind: "exact", amount: 0 });
+    expect(targetDiff(50, -10)).toEqual({ kind: "over", amount: 50 });
+    expect(targetDiff(50, null)).toBeNull();
   });
 });
 
