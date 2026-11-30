@@ -10,6 +10,7 @@ import { DiscoverSheet, useDiscoverAccess } from "@/components/discover/Discover
 import { getActiveTripId } from "@/lib/constants";
 import { haversine, fmtDistance, geoFailureKind } from "@/lib/geo";
 import { hebDate, ils, daysBetween, todayLocal } from "@/lib/format";
+import { todayCityLabel } from "@/lib/recs-map-view";
 import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
 import { MarkVisitedButton } from "@/components/MarkVisited";
 import { EmptyState } from "@/components/EmptyState";
@@ -280,6 +281,8 @@ function Recs() {
   const [nearRadius, setNearRadius] = useState<500 | 1000 | 3000 | 5000>(1000);
   // Near mode also shows itinerary stops (all days of the active version, any time).
   const { data: routeDays = [] } = useDays();
+  // Today's city (active trip only): focuses the map on it when there is no position.
+  const todayCity = useMemo(() => todayCityLabel(routeDays, todayLocal()), [routeDays]);
   const { data: routeEntries } = useDayEntriesGeo(nearMode);
   const routeStops = useMemo(
     () => (nearMode && routeEntries ? collectRouteStops(routeEntries, routeDays, recs as Rec[]) : null),
@@ -801,6 +804,7 @@ function Recs() {
               <RecsMap
                 pins={mapPins}
                 userPos={userPos}
+                todayCity={todayCity}
                 onAddToDay={(id: string) => {
                   const found = (recs as Rec[]).find((r) => r.id === id);
                   if (found) setMapPickRec(found);
@@ -990,6 +994,7 @@ function MapPickCard({ rec, onDone }: { rec: Rec; onDone: () => void }) {
       </div>
       <BottomSheet open={dayPickerOpen} onOpenChange={setDayPickerOpen} title={`הוסף את ${current.name} ליום`}>
         <DaySuggestionPicker rec={current} days={days} disabled={addToDay.isPending}
+          onOpenDay={() => { setDayPickerOpen(false); onDone(); }}
           onPick={(dayId) => {
             if (mapAddingRef.current) return;
             mapAddingRef.current = true;
@@ -1166,6 +1171,7 @@ function PlacesList({
       <BottomSheet open={!!dayPickerRec} onOpenChange={(open) => { if (!open) closeDayPicker(); }} title={dayPickerRec ? `הוסף את ${dayPickerRec.name} ליום` : ""}>
         {dayPickerRec && (
           <DaySuggestionPicker rec={dayPickerRec} days={days} disabled={addToDay.isPending}
+            onOpenDay={closeDayPicker}
             onPick={(dayId) => {
               if (!dayPickerRec || addingRef.current) return;
               addingRef.current = true;
