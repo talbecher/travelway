@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MapContainer, TileLayer, Marker, Circle, useMap } from "react-leaflet";
 import L from "leaflet";
 import MarkerClusterGroup from "react-leaflet-cluster";
@@ -6,6 +6,7 @@ import "leaflet.markercluster/dist/MarkerCluster.css";
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 import { MapSkeleton } from "@/components/MapSkeleton";
 import { GeoErrorBubble, LocateButton, radiusBounds, userLocationIcon } from "@/components/map-user-location";
+import { chooseRecsMapView, SINGLE_PIN_ZOOM, viewKey, type RecsMapView } from "@/lib/recs-map-view";
 
 export type RecPin = {
   id: string;
@@ -95,50 +96,62 @@ function clusterIcon(cluster: { getChildCount: () => number }): L.DivIcon {
   });
 }
 
-function FitAll({ pins, user }: { pins: RecPin[]; user: { lat: number; lng: number } | null }) {
+/**
+ * Applies the initial view chosen by chooseRecsMapView. City/fit views are provisional: they follow
+ * pin changes (filters) as before, and are upgraded once to the user's position when it arrives,
+ * unless the user already moved the map. Once centered on the user, nothing re-centers automatically
+ * (the locate button still does), so later position updates never pull the map back.
+ */
+function InitialView({ view }: { view: RecsMapView }) {
   const map = useMap();
-  const key = pins.map((p) => `${p.lat},${p.lng}`).join("|");
+  const lockedRef = useRef(false);
+  const interactedRef = useRef(false);
+  const key = viewKey(view);
   useEffect(() => {
-    if (!map) return;
+    const el = map.getContainer();
+    const mark = () => { interactedRef.current = true; };
+    const evs = ["pointerdown", "wheel", "touchstart", "keydown"] as const;
+    evs.forEach((ev) => el.addEventListener(ev, mark, { passive: true }));
+    return () => evs.forEach((ev) => el.removeEventListener(ev, mark));
+  }, [map]);
+  useEffect(() => {
+    if (lockedRef.current) return;
+    if (view.kind === "user") {
+      lockedRef.current = true;
+      // The position arrived after a provisional view the user already moved: leave their view.
+      if (interactedRef.current) return;
+    }
     const timer = setTimeout(() => {
       try {
-        if (pins.length === 0 && user) {
-          map.setView([user.lat, user.lng], 16, { animate: true });
-          return;
-        }
-        if (pins.length === 0) {
-          map.setView([35.6762, 139.6503], 10, { animate: true });
-          return;
-        }
-        if (pins.length === 1 && !user) {
-          map.setView([pins[0].lat, pins[0].lng], 15, { animate: true });
-          return;
-        }
-        const pts: [number, number][] = pins.map((p) => [p.lat, p.lng]);
-        if (user) pts.push([user.lat, user.lng]);
-        const bounds = L.latLngBounds(pts);
-        if (bounds.isValid()) {
-          const padding: [number, number] = pins.length <= 5 ? [60, 60] : [50, 50];
-          map.fitBounds(bounds, { padding, maxZoom: 14, animate: true });
+        switch (view.kind) {
+          case "user":
+          case "default":
+            map.setView([view.center.lat, view.center.lng], view.zoom, { animate: true });
+            return;
+          case "radius":
+            map.fitBounds(radiusBounds(view.center, view.radiusM), { padding: [24, 24], animate: true });
+            return;
+          case "city":
+          case "fit": {
+            if (view.points.length === 1) {
+              map.setView([view.points[0].lat, view.points[0].lng], SINGLE_PIN_ZOOM, { animate: true });
+              return;
+            }
+            const bounds = L.latLngBounds(view.points.map((p) => [p.lat, p.lng] as [number, number]));
+            if (bounds.isValid()) {
+              const padding: [number, number] = view.points.length <= 5 ? [60, 60] : [50, 50];
+              map.fitBounds(bounds, { padding, maxZoom: 14, animate: true });
+            }
+            return;
+          }
         }
       } catch (e) {
-        console.warn("fitBounds failed", e);
+        console.warn("initial map view failed", e);
       }
     }, 150);
     return () => clearTimeout(timer);
-  }, [key, user, map, pins]);
-  return null;
-}
-
-/** Near mode: fit to the radius circle only on first position or radius change. */
-function FitRadius({ user, radiusM }: { user: { lat: number; lng: number }; radiusM: number }) {
-  const map = useMap();
-  useEffect(() => {
-    const t = setTimeout(() => {
-      try { map.fitBounds(radiusBounds(user, radiusM), { padding: [24, 24], animate: true }); } catch { /* ignore */ }
-    }, 100);
-    return () => clearTimeout(t);
-  }, [map, user.lat, user.lng, radiusM]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `key` captures everything the view applies.
+  }, [map, key]);
   return null;
 }
 
@@ -232,12 +245,15 @@ export default function RecsMap({
   onAddToDay,
   radiusM,
   focusMode = "fit",
+  todayCity = null,
 }: {
   pins: RecPin[];
   userPos: { lat: number; lng: number } | null;
   onAddToDay: (id: string) => void;
   radiusM?: number;
   focusMode?: "fit" | "radius";
+  /** Today's city label while the trip is active; used to focus the map when there is no position. */
+  todayCity?: string | null;
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
@@ -270,11 +286,15 @@ export default function RecsMap({
     return () => clearTimeout(t);
   }, [geoError]);
 
-  const center: [number, number] = validPins[0]
-    ? [validPins[0].lat, validPins[0].lng]
-    : userPos
-    ? [userPos.lat, userPos.lng]
-    : [35.6762, 139.6503];
+  const view = useMemo(
+    () => chooseRecsMapView({ pins: validPins, userPos, todayCity, mode: radiusMode ? "radius" : "fit", radiusM }),
+    [validPins, userPos, todayCity, radiusMode, radiusM],
+  );
+  // First paint near the chosen view (InitialView then refines it); only read on mount.
+  const center: [number, number] = view.kind === "city" || view.kind === "fit"
+    ? [view.points[0].lat, view.points[0].lng]
+    : [view.center.lat, view.center.lng];
+  const initialZoom = view.kind === "user" || view.kind === "default" ? view.zoom : view.kind === "radius" ? 15 : validPins.length === 1 ? 15 : 12;
 
   if (!mounted) return <MapSkeleton />;
 
@@ -282,7 +302,7 @@ export default function RecsMap({
     <div style={{ position: "relative", width: "100%", height: "100%" }}>
       <MapContainer
         center={center}
-        zoom={validPins.length === 1 ? 15 : 12}
+        zoom={initialZoom}
         scrollWheelZoom
         zoomControl
         maxZoom={19}
@@ -325,9 +345,7 @@ export default function RecsMap({
         {userPos && (
           <Marker position={[userPos.lat, userPos.lng]} icon={userLocationIcon()} zIndexOffset={1000} />
         )}
-        {radiusMode
-          ? userPos && <FitRadius user={userPos} radiusM={radiusM!} />
-          : <FitAll pins={validPins} user={userPos} />}
+        <InitialView view={view} />
         <SizeWatcher />
         <LocateButton userPos={userPos} onNoGeo={() => setGeoError(true)} radiusM={radiusMode ? radiusM : undefined} />
       </MapContainer>

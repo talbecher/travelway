@@ -229,7 +229,8 @@ export function NearbyPlaceSheet({
       )}
       {live && (
         <BottomSheet open={pickerOpen} onOpenChange={setPickerOpen} title={`הוסף את ${live.name} ליום`}>
-          <DaySuggestionPicker rec={live} days={days} disabled={busy} onPick={pickDay} />
+          <DaySuggestionPicker rec={live} days={days} disabled={busy} onPick={pickDay}
+            onOpenDay={() => { setPickerOpen(false); onClose(); }} />
         </BottomSheet>
       )}
     </BottomSheet>
