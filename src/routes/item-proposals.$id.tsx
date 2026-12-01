@@ -62,7 +62,7 @@ function MapsLink({ url }: { url: unknown }) {
       rel="noopener noreferrer"
       className="inline-flex items-center gap-1 font-semibold text-primary underline underline-offset-2"
     >
-      פתח במפות
+      פתח בגוגל מפות
       <ExternalLink className="size-3.5 shrink-0" aria-hidden />
     </a>
   );
