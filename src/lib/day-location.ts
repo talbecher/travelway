@@ -156,3 +156,140 @@ export function stopHotelLocation<T extends NightHotel>(
   if (stop.linked_recommendation_id || !nightHotel || resolveDayLocation(stop)) return null;
   return textMatchesHotel(stop.location_name, nightHotel) || textMatchesHotel(stop.title, nightHotel) ? nightHotel : null;
 }
+
+// ---------------------------------------------------------------------------------------------
+// Read-time match of a stop that has only a place name to a saved recommendation of the trip.
+// ---------------------------------------------------------------------------------------------
+
+/**
+ * Words that never identify a place on their own (temple/shrine suffixes, venue kinds, fillers).
+ * Removed from a name signature; a name made only of these has no signature and never matches.
+ */
+const GENERIC_NAME_WORDS = new Set([
+  "the", "of", "and", "a", "an", "at", "by", "de", "la", "le", "el", "del",
+  "temple", "ji", "dera", "tera", "in", "shrine", "jinja", "jingu", "gu", "taisha", "jinjya",
+  "park", "garden", "gardens", "museum", "station", "castle", "market", "street", "st", "road",
+  "restaurant", "cafe", "coffee", "bar", "ramen", "sushi", "izakaya", "shop", "store", "hall",
+  "tower", "bridge", "river", "lake", "mount", "mt", "center", "centre", "house", "square",
+  "hotel", "hotels", "inn", "ryokan", "hostel", "resort", "ward", "ku", "city", "district",
+  "old", "new", "main", "north", "south", "east", "west",
+  "מקדש", "מסעדה", "פארק", "גן", "מוזיאון", "תחנה", "שוק", "רחוב", "טירה", "מלון", "בית", "קפה",
+]);
+
+/** NFKD, combining marks removed (ō→o), lower case, anything but letters/digits → space; tokens. */
+export function placeNameTokens(text: string | null | undefined): string[] {
+  if (!text) return [];
+  return text
+    .normalize("NFKD")
+    .replace(/\p{M}+/gu, "")
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, " ")
+    .trim()
+    .split(" ")
+    .filter(Boolean);
+}
+
+/**
+ * Distinctive words of a place name: tokens minus `drop` (city words) minus generic words. Empty
+ * when nothing distinctive is left or no remaining word has 3+ characters (too weak to match on).
+ */
+export function placeNameSignature(text: string | null | undefined, drop: Iterable<string> = []): string[] {
+  const skip = new Set(drop);
+  const sig = [...new Set(placeNameTokens(text).filter((t) => !skip.has(t) && !GENERIC_NAME_WORDS.has(t)))];
+  return sig.some((t) => t.length >= 3) ? sig : [];
+}
+
+const within = (sig: string[], tokens: ReadonlySet<string>) => sig.length > 0 && sig.every((t) => tokens.has(t));
+
+/** Saved recommendation fields the stop matcher reads. */
+export type SavedRecLocation = StoredLocation & { id: string; name: string; city?: string | null };
+
+/** Entry types that may borrow a saved recommendation's location (never notes, flights or transport). */
+const SAVED_MATCH_TYPES = new Set(["attraction", "food", "hotel_checkin"]);
+
+/**
+ * Read-time location for a stop that has none of its own and no linked recommendation or hotel:
+ * the one saved recommendation of the trip whose name it names. Rules:
+ *  - The stop is an attraction / food / hotel_checkin entry, resolves to no point by itself
+ *    (resolveDayLocation), and has no linked_recommendation_id and no linked_hotel_id.
+ *  - Names compare as word sets after placeNameTokens (case, punctuation, diacritics such as
+ *    ō→o ignored). City words (the stop's ", City" suffix and the recommendation's city) and
+ *    generic words (temple, ji, shrine, station…) are dropped from signatures; a name left with
+ *    nothing distinctive never matches.
+ *  - Match: every signature word of the recommendation name is a word of the stop's
+ *    location_name or title, or every signature word of the stop's place name (location_name
+ *    before its first comma) or title is a word of the recommendation name.
+ *  - City: when the stop's location_name has a ", suffix" and the recommendation has a city, the
+ *    recommendation's city words must all appear in the suffix (or a suffix part in the city).
+ *  - Exactly one located match (recommendations at identical coordinates count as one); otherwise null.
+ * Nothing is written. Callers apply it last: own point → linked rec → linked hotel → night hotel → this.
+ */
+export function stopSavedRecLocation<R extends SavedRecLocation>(
+  stop: StoredLocation & {
+    entry_type?: string | null;
+    title?: string | null;
+    location_name?: string | null;
+    linked_recommendation_id?: string | null;
+    linked_hotel_id?: string | null;
+  },
+  recs: readonly R[],
+): R | null {
+  if (!stop.entry_type || !SAVED_MATCH_TYPES.has(stop.entry_type)) return null;
+  if (stop.linked_recommendation_id || stop.linked_hotel_id || resolveDayLocation(stop)) return null;
+  const loc = stop.location_name?.trim() ?? "";
+  const comma = loc.indexOf(",");
+  const head = comma > 0 ? loc.slice(0, comma) : loc;
+  const suffixParts = comma > 0
+    ? loc.slice(comma + 1).split(",").map((p) => placeNameTokens(p)).filter((p) => p.length > 0)
+    : [];
+  const suffixTokens = new Set(suffixParts.flat());
+  const locTokens = new Set(placeNameTokens(loc));
+  const titleTokens = new Set(placeNameTokens(stop.title));
+  if (locTokens.size === 0 && titleTokens.size === 0) return null;
+
+  const hits: Array<{ rec: R; point: LatLng }> = [];
+  for (const rec of recs) {
+    const point = resolveDayLocation(rec);
+    if (!point) continue;
+    const cityTokens = placeNameTokens(rec.city);
+    const drop = [...cityTokens, ...suffixTokens];
+    const recSig = placeNameSignature(rec.name, drop);
+    if (recSig.length === 0) continue;
+    const recTokens = new Set(placeNameTokens(rec.name));
+    const named =
+      within(recSig, locTokens) ||
+      within(recSig, titleTokens) ||
+      within(placeNameSignature(head, drop), recTokens) ||
+      within(placeNameSignature(stop.title, drop), recTokens);
+    if (!named) continue;
+    if (cityTokens.length > 0 && suffixParts.length > 0) {
+      const city = new Set(cityTokens);
+      const fits = cityTokens.every((t) => suffixTokens.has(t)) || suffixParts.some((p) => p.every((t) => city.has(t)));
+      if (!fits) continue;
+    }
+    hits.push({ rec, point });
+  }
+  const distinct = new Set(hits.map((h) => `${h.point.lat},${h.point.lng}`));
+  return distinct.size === 1 ? hits[0].rec : null;
+}
+
+/**
+ * The one read-time location source for a day stop (nothing is written), in priority order:
+ * its linked recommendation, its linked hotel or tonight's matching hotel (stopHotelLocation),
+ * then a single saved recommendation it names (stopSavedRecLocation). The stop's own point always
+ * wins at resolve time, because resolveDayLocation reads the stop before this source.
+ */
+export function stopReadLocation<T extends NightHotel, R extends SavedRecLocation>(
+  stop: StoredLocation & {
+    entry_type?: string | null;
+    title?: string | null;
+    location_name?: string | null;
+    linked_recommendation_id?: string | null;
+    linked_hotel_id?: string | null;
+  },
+  ctx: { linkedRec?: StoredLocation | null; hotels: readonly T[]; nightHotel: T | null; recs: readonly R[] },
+): StoredLocation | null {
+  return (stop.linked_recommendation_id ? ctx.linkedRec ?? null : null)
+    ?? stopHotelLocation(stop, ctx.hotels, ctx.nightHotel)
+    ?? stopSavedRecLocation(stop, ctx.recs);
+}

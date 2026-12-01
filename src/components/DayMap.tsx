@@ -8,6 +8,7 @@ import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 import { Maximize2, X } from "lucide-react";
 import { TYPE_PIN_COLOR } from "@/lib/coords";
 import { GeoErrorBubble, LocateButton, userLocationIcon, type UserPos } from "@/components/map-user-location";
+import { autoLocateIfGranted } from "@/lib/geo-permission";
 
 export type MapStop = {
   id: string;
@@ -542,6 +543,8 @@ function DayLocate({ bottom, onGeoError }: { bottom: number; onGeoError: () => v
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  // Permission already granted → show the dot on open, without moving the map (never prompts).
+  useEffect(() => autoLocateIfGranted((next) => setPos((cur) => cur ?? next)), []);
 
   const request = () => {
     if (locatingRef.current) return;

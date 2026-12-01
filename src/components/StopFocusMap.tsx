@@ -3,6 +3,7 @@ import { MapContainer, TileLayer, Marker, Circle, useMap, useMapEvents } from "r
 import L from "leaflet";
 import { TYPE_PIN_COLOR } from "@/lib/coords";
 import { GeoErrorBubble, LocateButton, userLocationIcon, type UserPos } from "@/components/map-user-location";
+import { autoLocateIfGranted } from "@/lib/geo-permission";
 
 /**
  * Leaflet map for one day stop and the saved recommendations around it ("הצג במפה").
@@ -159,6 +160,8 @@ function FocusLocate({ bottom, onGeoError }: { bottom: number; onGeoError: () =>
     mountedRef.current = true;
     return () => { mountedRef.current = false; };
   }, []);
+  // Permission already granted → show the dot on open, without moving the map (never prompts).
+  useEffect(() => autoLocateIfGranted((next) => setPos((cur) => cur ?? next)), []);
   const request = () => {
     if (locatingRef.current) return;
     if (typeof navigator === "undefined" || !navigator.geolocation) { onGeoError(); return; }
