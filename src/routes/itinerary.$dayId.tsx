@@ -52,6 +52,7 @@ import { useBaseCurrency } from "@/lib/currency";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
 import { DayShareSheet } from "@/components/itinerary/DayShareSheet";
 import { DiscoverSheet, useDiscoverAccess, type AddToDayResult } from "@/components/discover/DiscoverSheet";
+import { StopMapSheet } from "@/components/StopMapSheet";
 
 /** Discover is on unless the flag explicitly turns it off. */
 const DISCOVER_ENABLED = import.meta.env.VITE_DISCOVER_ENABLED !== "false";
@@ -581,6 +582,15 @@ function DayDetail() {
   const [showNearby, setShowNearby] = useState(false);
   const [selectedNearbyId, setSelectedNearbyId] = useState<string | null>(null);
   const [justAddedRecIds, setJustAddedRecIds] = useState<Set<string>>(() => new Set());
+  // "הצג במפה" for one located stop (full-screen map with nearby saved recommendations).
+  const [mapStopId, setMapStopId] = useState<string | null>(null);
+  const mapStop = useMemo(() => {
+    const e = mapStopId ? entries.find((x) => x.id === mapStopId) : null;
+    const c = e ? coordsOf(e) : null;
+    return e && c
+      ? { id: e.id, title: e.title, entry_type: e.entry_type, time_of_day: e.time_of_day, lat: c.lat, lng: c.lng }
+      : null;
+  }, [mapStopId, entries]);
   // The stop details sheet lists saved recommendations near a located, non-note stop; it reads the
   // same trip recommendations query (and cache) as the map layer.
   const detailsPoint = useMemo(
@@ -589,8 +599,13 @@ function DayDetail() {
   );
   const { data: allRecs = [], isSuccess: allRecsLoaded } = useQuery({
     ...recsQuery(tripId),
-    enabled: (showNearby || !!detailsPoint) && !!tripId,
+    enabled: (showNearby || !!detailsPoint || !!mapStopId) && !!tripId,
   });
+  const dayEntryRecIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const e of rawEntries as EntryRow[]) if (e.linked_recommendation_id) ids.add(e.linked_recommendation_id);
+    return ids;
+  }, [rawEntries]);
   const dayLinkedRecIds = useMemo(() => {
     const ids = new Set(justAddedRecIds);
     for (const e of rawEntries as EntryRow[]) if (e.linked_recommendation_id) ids.add(e.linked_recommendation_id);
@@ -633,6 +648,7 @@ function DayDetail() {
     setShowNearby(false);
     setSelectedNearbyId(null);
     setJustAddedRecIds(new Set());
+    setMapStopId(null);
   }, [dayId]);
   useEffect(() => { if (!showNearby) setSelectedNearbyId(null); }, [showNearby]);
 
@@ -1655,9 +1671,27 @@ function DayDetail() {
             nearbyInDay={dayLinkedRecIds}
             addingNearby={addNearby.isPending}
             onAddNearby={addNearbyToDay}
+            onShowOnMap={() => { setMapStopId(detailsFor.id); setDetailsFor(null); }}
           />
         )}
       </BottomSheet>
+
+      {mapStop && (
+        <StopMapSheet
+          key={mapStop.id}
+          stop={mapStop}
+          dayId={dayId}
+          recs={allRecs}
+          recsLoaded={allRecsLoaded}
+          dayRecIds={dayEntryRecIds}
+          onClose={() => {
+            // Back to the stop's details sheet (fresh row, so its nearby list reflects additions).
+            const back = entries.find((x) => x.id === mapStop.id) ?? null;
+            setMapStopId(null);
+            setDetailsFor(back);
+          }}
+        />
+      )}
 
       {/* Move to another day sheet */}
       <BottomSheet
@@ -2195,7 +2229,7 @@ function SortableEntry({
 
 function EntryDetails({
   entry, dayId, onEdit, onUpdateLocation, onMove, onDelete, onClose, recById, onMarkVisited,
-  nearby, nearbyInDay, addingNearby, onAddNearby,
+  nearby, nearbyInDay, addingNearby, onAddNearby, onShowOnMap,
 }: {
   entry: EntryRow;
   dayId: string;
@@ -2211,6 +2245,8 @@ function EntryDetails({
   nearbyInDay?: Set<string>;
   addingNearby?: boolean;
   onAddNearby?: (rec: Tables<"recommendations">) => void;
+  /** "הצג במפה": shown only when the stop resolves to a location (own, linked rec, or tonight's hotel). */
+  onShowOnMap?: () => void;
 }) {
 
   const qc = useQueryClient();
@@ -2417,13 +2453,23 @@ function EntryDetails({
             </button>
           )
         )}
+        {hasCoords && onShowOnMap && (
+          <button
+            type="button"
+            onClick={onShowOnMap}
+            className={`${navigateHref ? "" : "col-span-2 "}h-11 rounded-lg border border-[color:var(--accent)]/40 bg-background text-[color:var(--accent)] font-medium flex items-center justify-center gap-2 text-sm min-h-0`}
+            data-show-stop-on-map
+          >
+            <MapIcon size={15} /> הצג במפה
+          </button>
+        )}
         {navigateHref && (
           <a
             href={navigateHref}
             target="_blank"
             rel="noreferrer"
             onClick={onClose}
-            className="col-span-2 h-11 rounded-lg border border-[color:var(--accent)]/40 bg-[color:var(--accent)]/10 text-[color:var(--accent)] font-medium flex items-center justify-center gap-2 text-sm min-h-0"
+            className={`${hasCoords && onShowOnMap ? "" : "col-span-2 "}h-11 rounded-lg border border-[color:var(--accent)]/40 bg-[color:var(--accent)]/10 text-[color:var(--accent)] font-medium flex items-center justify-center gap-2 text-sm min-h-0`}
           >
             <Navigation size={15} /> נווט ליעד
           </a>

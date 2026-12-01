@@ -27,11 +27,14 @@ export function LocateButton({
   onNoGeo,
   radiusM,
   bottom = 16,
+  size = 40,
 }: {
   userPos: UserPos | null;
   onNoGeo: () => void;
   radiusM?: number;
   bottom?: number;
+  /** Button diameter in px (default 40, unchanged for existing maps). */
+  size?: number;
 }) {
   const map = useMap();
   return (
@@ -47,7 +50,7 @@ export function LocateButton({
       aria-label={radiusM ? "למיקום שלי" : "התמקד עלי"}
       style={{
         position: "absolute", bottom, right: 12, zIndex: 500,
-        width: 40, height: 40, borderRadius: 999,
+        width: size, height: size, borderRadius: 999,
         background: "#fff", border: "1px solid rgba(0,0,0,0.15)",
         boxShadow: "0 2px 8px rgba(0,0,0,0.25)",
         display: "flex", alignItems: "center", justifyContent: "center",
