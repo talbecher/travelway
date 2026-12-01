@@ -88,3 +88,59 @@ describe("Nearby uses actual validated locations", () => {
     expect(places.map(p=>p.id)).toEqual(["near", "far", "missing"]);
   });
 });
+
+import { nightHotelFor, stopHotelLocation, textMatchesHotel } from "./day-location";
+describe("hotel location fallback for day stops", () => {
+  const hotel = { id: "h1", hotel_name: "Sotetsu Fresa Inn Kyoto Shijo Muromachi", city: "Kyoto", checkin_date: "2026-11-30", checkout_date: "2026-12-04", latitude: 35.0037, longitude: 135.7585 };
+  const other = { id: "h2", hotel_name: "Hotel Tokyo Bay", city: "Tokyo", checkin_date: "2026-11-20", checkout_date: "2026-11-30", latitude: 35.6, longitude: 139.8 };
+  const hotels = [other, hotel];
+  const night = nightHotelFor(hotels, "2026-12-02");
+
+  test("night hotel covers checkin <= date < checkout; ambiguous or missing is null", () => {
+    expect(night?.id).toBe("h1");
+    expect(nightHotelFor(hotels, "2026-12-04")).toBeNull();
+    expect(nightHotelFor(hotels, "2026-11-30")?.id).toBe("h1");
+    expect(nightHotelFor([hotel, { ...other, checkin_date: "2026-12-01", checkout_date: "2026-12-03" }], "2026-12-02")).toBeNull();
+    expect(nightHotelFor(hotels, null)).toBeNull();
+  });
+
+  test("name signature matching ignores city and lodging words, rejects partial area overlap", () => {
+    expect(textMatchesHotel("Kyoto Shijo Muromachi, Kyoto", hotel)).toBe(true);
+    expect(textMatchesHotel("sotetsu fresa inn kyoto-shijo muromachi", hotel)).toBe(true);
+    expect(textMatchesHotel("Okazaki / Shijo, Kyoto", hotel)).toBe(false);
+    expect(textMatchesHotel("Kyoto", hotel)).toBe(false);
+    expect(textMatchesHotel("Shijo", hotel)).toBe(false);
+    expect(textMatchesHotel("חזרה למלון ומנוחה", hotel)).toBe(false);
+    expect(textMatchesHotel("", hotel)).toBe(false);
+  });
+
+  test("note returning to tonight's hotel by place name gets the hotel's coordinates", () => {
+    const note = { entry_type: "note", title: "חזרה למלון ומנוחה", location_name: "Kyoto Shijo Muromachi, Kyoto", latitude: null, longitude: null, google_maps_url: null, linked_hotel_id: null, linked_recommendation_id: null };
+    const linked = stopHotelLocation(note, hotels, night);
+    expect(linked?.id).toBe("h1");
+    expect(dayEndpoint(note, linked)).toEqual({ kind: "coords", lat: 35.0037, lng: 135.7585, query: "35.0037,135.7585" });
+  });
+
+  test("explicit linked hotel wins, even on another night", () => {
+    expect(stopHotelLocation({ linked_hotel_id: "h2", location_name: "Kyoto Shijo Muromachi" }, hotels, night)?.id).toBe("h2");
+  });
+
+  test("stop with its own location or a linked recommendation keeps it", () => {
+    expect(stopHotelLocation({ location_name: "Kyoto Shijo Muromachi", latitude: 35.1, longitude: 135.7 }, hotels, night)).toBeNull();
+    expect(stopHotelLocation({ location_name: "Kyoto Shijo Muromachi", linked_recommendation_id: "r1" }, hotels, night)).toBeNull();
+  });
+
+  test("text-only stops that do not match are never geocoded", () => {
+    const dinner = { entry_type: "food", title: "ארוחת ערב רגועה וחזרה למלון", location_name: "Okazaki / Shijo, Kyoto" };
+    expect(stopHotelLocation(dinner, hotels, night)).toBeNull();
+    expect(dayEndpoint(dinner, null)).toEqual({ kind: "text", query: "Okazaki / Shijo, Kyoto" });
+    const note = { entry_type: "note", location_name: "Okazaki / Shijo, Kyoto" };
+    expect(stopHotelLocation(note, hotels, night)).toBeNull();
+    expect(dayEndpoint(note, null)).toBeNull();
+    expect(stopHotelLocation({ location_name: "Kyoto Shijo Muromachi" }, hotels, null)).toBeNull();
+  });
+
+  test("a note with real coordinates (e.g. after 'update location') joins the route", () => {
+    expect(dayEndpoint({ entry_type: "note", latitude: 35, longitude: 135.7 })?.kind).toBe("coords");
+  });
+});

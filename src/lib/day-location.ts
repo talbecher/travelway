@@ -81,11 +81,14 @@ export type DayEndpoint =
   | { kind: "coords"; lat: number; lng: number; query: string }
   | { kind: "text"; query: string };
 
-/** Navigation endpoint: resolved coordinates first, otherwise the saved place name (text-only directions, no estimates). */
+/**
+ * Navigation endpoint: resolved coordinates first, otherwise the saved place name (text-only directions, no estimates).
+ * A note joins the route only with real coordinates (its own, or a linked/matched hotel); a note's free text never does.
+ */
 export function dayEndpoint(stop: DayEndpointStop, recommendation?: StoredLocation | null): DayEndpoint | null {
-  if (stop.entry_type === "note") return null;
   const c = resolveDayLocation(stop, recommendation);
   if (c) return { kind: "coords", lat: c.lat, lng: c.lng, query: `${c.lat},${c.lng}` };
+  if (stop.entry_type === "note") return null;
   const name = stop.location_name?.trim();
   return name ? { kind: "text", query: name } : null;
 }
@@ -93,4 +96,63 @@ export function dayEndpoint(stop: DayEndpointStop, recommendation?: StoredLocati
 export function endpointDirectionsUrl(from: DayEndpoint, to: DayEndpoint, mode: string): string {
   const p = new URLSearchParams({ api: "1", origin: from.query, destination: to.query, travelmode: mode });
   return `https://www.google.com/maps/dir/?${p.toString()}`;
+}
+
+export type NightHotel = StoredLocation & {
+  id: string;
+  hotel_name?: string | null;
+  city?: string | null;
+  checkin_date?: string | null;
+  checkout_date?: string | null;
+};
+
+/** The single hotel covering this night (checkin <= date < checkout); ambiguous or missing → null. */
+export function nightHotelFor<T extends NightHotel>(hotels: readonly T[], date: string | null | undefined): T | null {
+  if (!date) return null;
+  const covering = hotels.filter((h) => !!h.checkin_date && !!h.checkout_date && h.checkin_date <= date && date < h.checkout_date);
+  return covering.length === 1 ? covering[0] : null;
+}
+
+const GENERIC_PLACE_WORDS = new Set([
+  "hotel", "hotels", "inn", "the", "and", "by", "of", "at", "ryokan", "hostel", "resort", "stay", "apartment", "apartments", "guesthouse", "מלון",
+]);
+
+function normalizedText(text: string): string {
+  return text.normalize("NFKC").toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+}
+
+/** Distinctive name tokens: normalized words minus generic lodging words and the given (city) words. */
+export function placeSignature(text: string | null | undefined, drop: readonly string[] = []): string[] {
+  if (!text) return [];
+  const skip = new Set(drop);
+  const tokens = normalizedText(text).split(" ").filter((t) => t && !GENERIC_PLACE_WORDS.has(t) && !skip.has(t));
+  return [...new Set(tokens)];
+}
+
+/**
+ * Text names the hotel: same normalized name, or one name signature (2+ distinctive words, city words ignored)
+ * fully contained in the other. A partial area overlap ("Okazaki / Shijo") is not a match. No geocoding.
+ */
+export function textMatchesHotel(text: string | null | undefined, hotel: Pick<NightHotel, "hotel_name" | "city">): boolean {
+  const name = hotel.hotel_name?.trim();
+  if (!text?.trim() || !name) return false;
+  if (normalizedText(text) === normalizedText(name)) return true;
+  const city = placeSignature(hotel.city);
+  const s = placeSignature(text, city), h = placeSignature(name, city);
+  const within = (a: string[], b: string[]) => a.length >= 2 && a.every((t) => b.includes(t));
+  return within(s, h) || within(h, s);
+}
+
+/**
+ * Read-time hotel location for a stop with no location of its own: an explicitly linked hotel wins;
+ * otherwise tonight's hotel when the stop's place name or title matches it. Rows are never written.
+ */
+export function stopHotelLocation<T extends NightHotel>(
+  stop: StoredLocation & { linked_hotel_id?: string | null; linked_recommendation_id?: string | null; location_name?: string | null; title?: string | null },
+  hotels: readonly T[],
+  nightHotel: T | null,
+): T | null {
+  if (stop.linked_hotel_id) return hotels.find((h) => h.id === stop.linked_hotel_id) ?? null;
+  if (stop.linked_recommendation_id || !nightHotel || resolveDayLocation(stop)) return null;
+  return textMatchesHotel(stop.location_name, nightHotel) || textMatchesHotel(stop.title, nightHotel) ? nightHotel : null;
 }

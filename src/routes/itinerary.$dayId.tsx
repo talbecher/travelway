@@ -25,7 +25,7 @@ import type { MapNearbyRec } from "@/components/DayMap";
 import type { Tables } from "@/integrations/supabase/types";
 import { findRecByPlaceId, isRecPlaceDuplicateError, recDuplicateMessage } from "@/lib/rec-duplicate";
 import { parseLatLngFromMapsUrl, googleDirectionsUrl, mapsSearchUrl, TYPE_PIN_COLOR } from "@/lib/coords";
-import { resolveDayLocation, dayEndpoint, endpointDirectionsUrl, type DayEndpoint, type StoredLocation } from "@/lib/day-location";
+import { resolveDayLocation, dayEndpoint, endpointDirectionsUrl, nightHotelFor, stopHotelLocation, type DayEndpoint, type StoredLocation } from "@/lib/day-location";
 import { resolveMapsUrl } from "@/lib/maps-resolver.functions";
 import { navigationHref } from "@/lib/stop-navigation";
 import { useServerFn } from "@tanstack/react-start";
@@ -246,11 +246,13 @@ function DayDetail() {
   const recById = useMemo(() => {
     return Object.fromEntries(linkedRecs.map((r) => [r.id, r]));
   }, [linkedRecs]);
+  // Read-time only: a linked hotel, or tonight's hotel when the stop's name matches it, lends its location.
+  const nightHotel = useMemo(() => nightHotelFor(locationHotels, day?.date), [locationHotels, day?.date]);
   const entries = useMemo(() => sortedEntries.map((entry) => ({
     ...entry,
     linked_location: (entry.linked_recommendation_id ? recById[entry.linked_recommendation_id] : null)
-      ?? (entry.linked_hotel_id ? locationHotels.find((hotel) => hotel.id === entry.linked_hotel_id) : null),
-  })), [sortedEntries, recById, locationHotels]);
+      ?? stopHotelLocation(entry, locationHotels, nightHotel),
+  })), [sortedEntries, recById, locationHotels, nightHotel]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [entryType, setEntryType] = useState<EntryType | null>(null);
@@ -1449,9 +1451,22 @@ function DayDetail() {
                           />
                         ) : idx > 0 && !b ? (
                           /* Subtle hint only — no guessed coordinates, no bulky row */
-                          <div className="day-segment-hint" dir="rtl">
-                            לתחנה אין מיקום שמור, ולכן אי אפשר להציג אפשרויות הגעה
-                          </div>
+                          e.location_name?.trim() ? (
+                            <div className="day-segment-hint flex flex-wrap items-center gap-2" dir="rtl">
+                              <span className="min-w-0">יש רק שם מקום, בלי נקודה במפה</span>
+                              <button
+                                type="button"
+                                onClick={() => setEditLocationEntry(e)}
+                                className="shrink-0 min-h-7 px-2 rounded-full border border-border bg-card text-[11px] text-[color:var(--accent)] inline-flex items-center gap-1"
+                              >
+                                <MapIcon size={12} /> עדכן מיקום
+                              </button>
+                            </div>
+                          ) : (
+                            <div className="day-segment-hint" dir="rtl">
+                              לתחנה אין מיקום שמור, ולכן אי אפשר להציג אפשרויות הגעה
+                            </div>
+                          )
                         ) : null}
                         <SortableEntry
                           entry={e}
@@ -2234,7 +2249,7 @@ function EntryDetails({
   const isVisited = linkedRec?.status === "visited";
   // Always available (not tied to the time of day). Same link as the home Live Now card:
   // resolved coordinates first, else the saved Maps link, else a search by the place name.
-  const navigateHref = entry.entry_type !== "note"
+  const navigateHref = entry.entry_type !== "note" || hasCoords
     ? navigationHref({
         title: entry.location_name?.trim() || entry.title,
         latitude: coords?.lat ?? null,
@@ -2429,7 +2444,7 @@ function EntryDetails({
           >
             <ExternalLink size={14} /> פתח במפה
           </a>
-        ) : entry.entry_type !== "note" ? (
+        ) : entry.entry_type !== "note" || entry.location_name?.trim() ? (
           <button
             onClick={onUpdateLocation}
             className="h-11 rounded-lg border border-border bg-background flex items-center justify-center gap-2 text-sm min-h-0"
