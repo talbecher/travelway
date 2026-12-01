@@ -156,7 +156,7 @@ export function StopActionsSheet({
                 className="shrink-0 text-[color:var(--accent)]"
                 aria-hidden="true"
               />
-              <span className="flex-1">הצג במפה עם המלצות סביבו</span>
+              <span className="flex-1">מפה והמלצות סביב</span>
               <ChevronLeft
                 size={16}
                 className="shrink-0 text-muted-foreground"
