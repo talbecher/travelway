@@ -62,12 +62,50 @@ describe("stopSavedRecLocation", () => {
     expect(stopSavedRecLocation(stop({ title: "Ramen dinner", location_name: null }), [rec("r", "Ichiran Ramen", "Kyoto", 35, 135.76)])).toBeNull();
   });
 
-  test("never for own point, linked rec/hotel, notes, or unlocated recs", () => {
+  test("never for own point, linked rec/hotel, flights, or unlocated recs", () => {
     expect(stopSavedRecLocation(stop({ latitude: 35.1, longitude: 135.1 }), [eikando])).toBeNull();
     expect(stopSavedRecLocation(stop({ linked_recommendation_id: "r" }), [eikando])).toBeNull();
     expect(stopSavedRecLocation(stop({ linked_hotel_id: "h" }), [eikando])).toBeNull();
-    expect(stopSavedRecLocation(stop({ entry_type: "note" }), [eikando])).toBeNull();
+    expect(stopSavedRecLocation(stop({ entry_type: "flight" }), [eikando])).toBeNull();
     expect(stopSavedRecLocation(stop(), [rec("u", "Eikandō", "Kyoto", null, null)])).toBeNull();
+  });
+});
+
+describe("stopSavedRecLocation: transport and notes match by place name only", () => {
+  const transport = (over: Record<string, unknown> = {}) =>
+    stop({ entry_type: "transport", title: "מעבר ל-Eikandō לקראת תאורת הערב", ...over });
+
+  test("transport with location_name 'Eikando Zenrin-ji, Kyoto' matches", () => {
+    expect(stopSavedRecLocation(transport(), [eikando])?.id).toBe("eik");
+  });
+
+  test("note with a matching location_name matches too", () => {
+    expect(stopSavedRecLocation(transport({ entry_type: "note" }), [eikando])?.id).toBe("eik");
+  });
+
+  test("transport with empty location_name and title 'מעבר ל-Eikandō' does not match", () => {
+    expect(stopSavedRecLocation(transport({ location_name: null, title: "מעבר ל-Eikandō" }), [eikando])).toBeNull();
+    expect(stopSavedRecLocation(transport({ location_name: "", title: "Eikandō" }), [eikando])).toBeNull();
+  });
+
+  test("the title never helps: only the place name before the comma counts", () => {
+    // Place name names another place; the title naming Eikandō must not pull Eikandō in.
+    expect(stopSavedRecLocation(transport({ location_name: "Keage Station, Kyoto", title: "Eikandō" }), [eikando])).toBeNull();
+    // A suffix part is not a place name: "Kyoto Station, Eikando" never matches Eikandō by its suffix.
+    expect(stopSavedRecLocation(transport({ location_name: "Kyoto Station, Eikando" }), [eikando])).toBeNull();
+  });
+
+  test("same rules otherwise: different city or two matches → none", () => {
+    expect(stopSavedRecLocation(transport(), [rec("o", "Eikandō (Zenrin-ji)", "Osaka", 34.7, 135.5)])).toBeNull();
+    expect(stopSavedRecLocation(transport(), [eikando, rec("e2", "Eikando Zenrin-ji Garden", "Kyoto", 35.02, 135.8)])).toBeNull();
+  });
+
+  test("note naming a hotel that is not tonight's, with no matching recommendation → none", () => {
+    const tonight = { id: "h1", hotel_name: "Hotel Okura Kyoto", city: "Kyoto", checkin_date: "2026-11-20", checkout_date: "2026-11-22", latitude: 35.01, longitude: 135.77 };
+    const other = { id: "h2", hotel_name: "Hotel Granvia Osaka", city: "Osaka", checkin_date: "2026-11-22", checkout_date: "2026-11-24", latitude: 34.7, longitude: 135.49 };
+    const note = stop({ entry_type: "note", title: "צ'ק-אין מחר", location_name: "Hotel Granvia Osaka, Osaka" });
+    expect(stopSavedRecLocation(note, [eikando])).toBeNull();
+    expect(stopReadLocation(note, { hotels: [tonight, other], nightHotel: tonight, recs: [eikando] })).toBeNull();
   });
 });
 
