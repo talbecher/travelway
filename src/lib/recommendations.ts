@@ -1,7 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveTripId } from "@/lib/constants";
 import { resolveDayLocation } from "@/lib/day-location";
-import { insertDayEntry } from "@/lib/day-entry-insert";
+import { insertDayEntry, insertDayEntryAfter } from "@/lib/day-entry-insert";
 
 export type RecType = "food" | "attraction" | "hotel";
 
@@ -58,7 +58,7 @@ export async function saveRecommendation(input: {
   return data.id;
 }
 
-export async function addRecommendationToDay(rec: {
+type RecForDay = {
   id: string;
   type: string;
   name: string;
@@ -68,13 +68,14 @@ export async function addRecommendationToDay(rec: {
   latitude?: number | string | null;
   longitude?: number | string | null;
   photo_url?: string | null;
-}, dayId: string): Promise<void> {
-  const entryType = recTypeToEntryType(rec.type);
+};
+
+/** The day_entries row (without position) for a saved recommendation, linked back to it. */
+function recDayEntryRow(rec: RecForDay, dayId: string, time: string | null = null) {
   const coords = resolveDayLocation(rec);
-  // No time on a saved recommendation → appended at the end (insertDayEntry's rule).
-  await insertDayEntry({
+  return {
     day_id: dayId,
-    entry_type: entryType,
+    entry_type: recTypeToEntryType(rec.type),
     title: rec.name,
     location_name: rec.address || [rec.name, rec.city].filter(Boolean).join(", "),
     google_maps_url: rec.google_maps_url,
@@ -83,7 +84,33 @@ export async function addRecommendationToDay(rec: {
     latitude: coords?.lat ?? null,
     longitude: coords?.lng ?? null,
     photo_url: rec.photo_url ?? null,
-  });
+    time_of_day: time,
+  };
+}
+
+export async function addRecommendationToDay(rec: RecForDay, dayId: string): Promise<void> {
+  // No time on a saved recommendation → appended at the end (insertDayEntry's rule).
+  await insertDayEntry(recDayEntryRow(rec, dayId));
+}
+
+/**
+ * Adds a saved recommendation to the day immediately after the stop `afterEntryId`
+ * (display_order), optionally with a time (null keeps it untimed so "sort by time" leaves it
+ * in place). Returns the new day entry id, for undo.
+ */
+export async function addRecommendationAfterStop(
+  rec: RecForDay,
+  dayId: string,
+  afterEntryId: string,
+  time: string | null,
+): Promise<string> {
+  return insertDayEntryAfter(recDayEntryRow(rec, dayId, time), afterEntryId);
+}
+
+/** Undo for "add after stop": removes only the day entry that was just inserted. */
+export async function removeDayEntry(entryId: string): Promise<void> {
+  const { error } = await supabase.from("day_entries").delete().eq("id", entryId);
+  if (error) throw error;
 }
 
 /**

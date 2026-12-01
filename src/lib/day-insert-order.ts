@@ -135,3 +135,25 @@ export function sortByTimeKeepingFixed<T extends DayOrderEntry>(
   });
   return out;
 }
+
+/**
+ * Plan for inserting one new stop **immediately after** the stop `afterId` in `existing`
+ * (display order). The anchor and everything before it keep their positions; rows after it
+ * shift down by one. Only rows whose display_order actually changes are returned (rows with a
+ * non-contiguous stored order are normalized to their position). The new stop's time does not
+ * affect placement here — the caller chose the slot. Returns null when `afterId` is not in the day.
+ */
+export function planDayInsertAfter(
+  existing: readonly DayOrderEntry[],
+  afterId: string,
+): InsertPlan | null {
+  const at = existing.findIndex((e) => e.id === afterId);
+  if (at < 0) return null;
+  const idx = at + 1;
+  const updates: OrderUpdate[] = [];
+  existing.forEach((e, i) => {
+    const want = i < idx ? i : i + 1;
+    if ((e.display_order ?? null) !== want) updates.push({ id: e.id, display_order: want });
+  });
+  return { display_order: idx, updates };
+}
