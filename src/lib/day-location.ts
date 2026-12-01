@@ -204,13 +204,16 @@ const within = (sig: string[], tokens: ReadonlySet<string>) => sig.length > 0 &&
 /** Saved recommendation fields the stop matcher reads. */
 export type SavedRecLocation = StoredLocation & { id: string; name: string; city?: string | null };
 
-/** Entry types that may borrow a saved recommendation's location (never notes, flights or transport). */
+/** Entry types that may borrow a saved recommendation's location by place name or title. */
 const SAVED_MATCH_TYPES = new Set(["attraction", "food", "hotel_checkin"]);
+/** Entry types that may borrow it by their place name (location_name) only; never by title. Flights never. */
+const SAVED_MATCH_PLACE_ONLY_TYPES = new Set(["transport", "note"]);
 
 /**
  * Read-time location for a stop that has none of its own and no linked recommendation or hotel:
  * the one saved recommendation of the trip whose name it names. Rules:
- *  - The stop is an attraction / food / hotel_checkin entry, resolves to no point by itself
+ *  - The stop is an attraction / food / hotel_checkin entry, or a transport / note entry (place
+ *    name only, see below); flights never. It resolves to no point by itself
  *    (resolveDayLocation), and has no linked_recommendation_id and no linked_hotel_id.
  *  - Names compare as word sets after placeNameTokens (case, punctuation, diacritics such as
  *    ō→o ignored). City words (the stop's ", City" suffix and the recommendation's city) and
@@ -219,6 +222,8 @@ const SAVED_MATCH_TYPES = new Set(["attraction", "food", "hotel_checkin"]);
  *  - Match: every signature word of the recommendation name is a word of the stop's
  *    location_name or title, or every signature word of the stop's place name (location_name
  *    before its first comma) or title is a word of the recommendation name.
+ *    Transport and note entries match by their place name only (location_name before its first
+ *    comma, both directions); their title is never used, since it is free text.
  *  - City: when the stop's location_name has a ", suffix" and the recommendation has a city, the
  *    recommendation's city words must all appear in the suffix (or a suffix part in the city).
  *  - Exactly one located match (recommendations at identical coordinates count as one); otherwise null.
@@ -234,7 +239,8 @@ export function stopSavedRecLocation<R extends SavedRecLocation>(
   },
   recs: readonly R[],
 ): R | null {
-  if (!stop.entry_type || !SAVED_MATCH_TYPES.has(stop.entry_type)) return null;
+  const placeOnly = !!stop.entry_type && SAVED_MATCH_PLACE_ONLY_TYPES.has(stop.entry_type);
+  if (!stop.entry_type || (!placeOnly && !SAVED_MATCH_TYPES.has(stop.entry_type))) return null;
   if (stop.linked_recommendation_id || stop.linked_hotel_id || resolveDayLocation(stop)) return null;
   const loc = stop.location_name?.trim() ?? "";
   const comma = loc.indexOf(",");
@@ -243,8 +249,8 @@ export function stopSavedRecLocation<R extends SavedRecLocation>(
     ? loc.slice(comma + 1).split(",").map((p) => placeNameTokens(p)).filter((p) => p.length > 0)
     : [];
   const suffixTokens = new Set(suffixParts.flat());
-  const locTokens = new Set(placeNameTokens(loc));
-  const titleTokens = new Set(placeNameTokens(stop.title));
+  const locTokens = new Set(placeNameTokens(placeOnly ? head : loc));
+  const titleTokens = new Set(placeOnly ? [] : placeNameTokens(stop.title));
   if (locTokens.size === 0 && titleTokens.size === 0) return null;
 
   const hits: Array<{ rec: R; point: LatLng }> = [];
@@ -260,7 +266,7 @@ export function stopSavedRecLocation<R extends SavedRecLocation>(
       within(recSig, locTokens) ||
       within(recSig, titleTokens) ||
       within(placeNameSignature(head, drop), recTokens) ||
-      within(placeNameSignature(stop.title, drop), recTokens);
+      (!placeOnly && within(placeNameSignature(stop.title, drop), recTokens));
     if (!named) continue;
     if (cityTokens.length > 0 && suffixParts.length > 0) {
       const city = new Set(cityTokens);
