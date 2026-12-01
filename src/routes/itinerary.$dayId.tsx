@@ -2470,7 +2470,7 @@ function EntryDetails({
             className={`${navigateHref ? "" : "col-span-2 "}h-11 rounded-lg border border-[color:var(--accent)]/40 bg-background text-[color:var(--accent)] font-medium flex items-center justify-center gap-2 text-sm min-h-0`}
             data-show-stop-on-map
           >
-            <MapIcon size={15} /> הצג במפה
+            <MapIcon size={15} /> מפה והמלצות סביב
           </button>
         )}
         {navigateHref && (
@@ -2498,7 +2498,7 @@ function EntryDetails({
             onClick={onClose}
             className="h-11 rounded-lg border border-border bg-background flex items-center justify-center gap-2 text-sm min-h-0"
           >
-            <ExternalLink size={14} /> פתח במפה
+            <ExternalLink size={14} /> פתח בגוגל מפות
           </a>
         ) : entry.entry_type !== "note" || entry.location_name?.trim() ? (
           <button
