@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
-import { ChevronLeft, MapPin, CalendarCheck } from "lucide-react";
+import { ChevronLeft, MapPin, CalendarCheck, Clock, X } from "lucide-react";
 import { useDayEntriesGeo } from "@/hooks/use-trip";
 import { recLatLng, fmtApproxDistance } from "@/lib/day-suggest";
 import { planDayPicker } from "@/lib/day-picker";
@@ -23,7 +23,9 @@ export type PickerDay = { id: string; day_number: number; date: string; city_lab
  * tap on one asks for confirmation before adding again.
  */
 export function DaySuggestionPicker({ rec, days, disabled, onPick, onOpenDay }: {
-  rec: PickerRec; days: PickerDay[]; disabled: boolean; onPick: (dayId: string) => void;
+  rec: PickerRec; days: PickerDay[]; disabled: boolean;
+  /** `time` is "HH:MM" when the optional "בחר שעה" was used, otherwise null (placed near the closest stop). */
+  onPick: (dayId: string, time: string | null) => void;
   /** Called when a "already in day" link is followed, so the host can close its sheets. */
   onOpenDay?: () => void;
 }) {
@@ -37,12 +39,14 @@ export function DaySuggestionPicker({ rec, days, disabled, onPick, onOpenDay }: 
   const { suggestion, alreadyInDayIds, alreadyInDays, mainDays, pastDays } = plan;
   const [pastOpen, setPastOpen] = useState(false);
   const [confirmDayId, setConfirmDayId] = useState<string | null>(null);
-  useEffect(() => { setConfirmDayId(null); setPastOpen(false); }, [rec.id]);
+  const [timeOpen, setTimeOpen] = useState(false);
+  const [time, setTime] = useState("");
+  useEffect(() => { setConfirmDayId(null); setPastOpen(false); setTimeOpen(false); setTime(""); }, [rec.id]);
 
   const pick = (dayId: string) => {
     if (alreadyInDayIds.has(dayId) && confirmDayId !== dayId) { setConfirmDayId(dayId); return; }
     setConfirmDayId(null);
-    onPick(dayId);
+    onPick(dayId, (timeOpen && time.trim()) || null);
   };
 
   const row = (d: PickerDay) => {
@@ -79,6 +83,27 @@ export function DaySuggestionPicker({ rec, days, disabled, onPick, onOpenDay }: 
 
   return (
     <div className="space-y-1 pt-2 max-h-[60vh] overflow-y-auto">
+      <div className="mb-2 rounded-lg border border-border bg-background px-3 py-1.5" data-day-picker-time>
+        {timeOpen ? (
+          <div className="flex items-center gap-2">
+            <Clock size={14} className="shrink-0 text-muted-foreground" aria-hidden />
+            <label className="text-xs text-muted-foreground shrink-0" htmlFor={`day-picker-time-${rec.id}`}>שעה</label>
+            <input id={`day-picker-time-${rec.id}`} type="time" value={time} onChange={(e) => setTime(e.target.value)} dir="ltr"
+              className="min-h-11 flex-1 min-w-0 rounded-md border border-border bg-background px-2 text-sm tabular-nums" />
+            <button type="button" onClick={() => { setTimeOpen(false); setTime(""); }} aria-label="בלי שעה"
+              className="w-11 h-11 shrink-0 rounded-md flex items-center justify-center text-muted-foreground">
+              <X size={16} />
+            </button>
+          </div>
+        ) : (
+          <button type="button" onClick={() => setTimeOpen(true)}
+            className="flex min-h-11 w-full items-center gap-2 text-right text-xs text-muted-foreground">
+            <Clock size={14} className="shrink-0" aria-hidden />
+            <span className="flex-1">בלי שעה: אחרי התחנה הקרובה ביום (עד 3 ק״מ), אחרת בסוף</span>
+            <span className="shrink-0 font-medium text-[color:var(--accent)]">בחר שעה</span>
+          </button>
+        )}
+      </div>
       {alreadyInDays.length > 0 && (
         <div role="status"
           className="mb-2 flex items-start gap-2 rounded-lg border-2 border-[color:var(--warning)] bg-[color:color-mix(in_oklab,var(--warning)_14%,transparent)] px-3 py-2">

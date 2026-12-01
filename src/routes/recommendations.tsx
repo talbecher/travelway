@@ -16,7 +16,8 @@ import { MarkVisitedButton } from "@/components/MarkVisited";
 import { EmptyState } from "@/components/EmptyState";
 import { ClientOnly } from "@/components/ClientOnly";
 import { MapSkeleton } from "@/components/MapSkeleton";
-import { addRecommendationToDay, type RecType } from "@/lib/recommendations";
+import { type RecType } from "@/lib/recommendations";
+import { useAddRecToDay } from "@/hooks/use-add-rec-to-day";
 import { syncHotelToItinerary, deleteHotelCascade } from "@/lib/hotels";
 import { parseLatLngFromMapsUrl } from "@/lib/coords";
 import { toast } from "sonner";
@@ -957,13 +958,12 @@ function MapPickCard({ rec, onDone }: { rec: Rec; onDone: () => void }) {
   const typeChipColor = current.type === "food" ? "var(--accent-2)" : current.type === "hotel" ? "var(--accent-3)" : "var(--accent)";
   const typeLabel = current.type === "food" ? "אוכל" : current.type === "hotel" ? "לינה" : "אטרקציה";
   const mapAddingRef = useRef(false);
+  const addRecToDay = useAddRecToDay();
   const addToDay = useMutation({
-    mutationFn: async (dayId: string) => addRecommendationToDay(current, dayId),
+    mutationFn: async ({ dayId, time }: { dayId: string; time: string | null }) => addRecToDay.add(current, dayId, time),
     onSettled: () => { mapAddingRef.current = false; },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      qc.invalidateQueries({ queryKey: ["day-entries"] });
-      toast.success("נוסף ליום");
+    onSuccess: (res) => {
+      addRecToDay.announce(res);
       setDayPickerOpen(false);
       onDone();
     },
@@ -995,10 +995,10 @@ function MapPickCard({ rec, onDone }: { rec: Rec; onDone: () => void }) {
       <BottomSheet open={dayPickerOpen} onOpenChange={setDayPickerOpen} title={`הוסף את ${current.name} ליום`}>
         <DaySuggestionPicker rec={current} days={days} disabled={addToDay.isPending}
           onOpenDay={() => { setDayPickerOpen(false); onDone(); }}
-          onPick={(dayId) => {
+          onPick={(dayId, time) => {
             if (mapAddingRef.current) return;
             mapAddingRef.current = true;
-            addToDay.mutate(dayId);
+            addToDay.mutate({ dayId, time });
           }} />
       </BottomSheet>
     </div>
@@ -1058,13 +1058,12 @@ function PlacesList({
   useEffect(() => { if (dayPickerRec) closeDayPicker(); }, [tripId]);
 
   const addingRef = useRef(false);
+  const addRecToDay = useAddRecToDay();
   const addToDay = useMutation({
-    mutationFn: async ({ rec, dayId }: { rec: Rec; dayId: string }) => addRecommendationToDay(rec, dayId),
+    mutationFn: async ({ rec, dayId, time }: { rec: Rec; dayId: string; time: string | null }) => addRecToDay.add(rec, dayId, time),
     onSettled: () => { addingRef.current = false; },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      qc.invalidateQueries({ queryKey: ["day-entries"] });
-      toast.success("נוסף ליום");
+    onSuccess: (res) => {
+      addRecToDay.announce(res);
       closeDayPicker();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -1172,10 +1171,10 @@ function PlacesList({
         {dayPickerRec && (
           <DaySuggestionPicker rec={dayPickerRec} days={days} disabled={addToDay.isPending}
             onOpenDay={closeDayPicker}
-            onPick={(dayId) => {
+            onPick={(dayId, time) => {
               if (!dayPickerRec || addingRef.current) return;
               addingRef.current = true;
-              addToDay.mutate({ rec: dayPickerRec, dayId });
+              addToDay.mutate({ rec: dayPickerRec, dayId, time });
             }} />
         )}
       </BottomSheet>

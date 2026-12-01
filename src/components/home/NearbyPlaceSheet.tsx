@@ -8,7 +8,8 @@ import { DaySuggestionPicker } from "@/components/DaySuggestionPicker";
 import { RatingSheet } from "@/components/RatingSheet";
 import { useDays, useRecs } from "@/hooks/use-trip";
 import { assertOnline } from "@/hooks/use-online";
-import { addRecommendationToDay, markRecommendationVisited } from "@/lib/recommendations";
+import { markRecommendationVisited } from "@/lib/recommendations";
+import { useAddRecToDay } from "@/hooks/use-add-rec-to-day";
 import type { LatLng } from "@/lib/coords";
 import { nearbyPlaceSheetModel, type NearbyPlaceSheetRec } from "@/lib/nearby-place-sheet";
 
@@ -73,16 +74,17 @@ export function NearbyPlaceSheet({
   };
 
   // Same call and toast as "הוסף ליום" on the recommendations screen (linked_recommendation_id,
-  // stored location, insertDayEntry ordering).
+  // stored location; after the nearest stop ≤ 3 km, by time when chosen, else at the end).
+  const addRecToDay = useAddRecToDay();
   const addToDay = useMutation({
-    mutationFn: async (dayId: string) => {
+    mutationFn: async ({ dayId, time }: { dayId: string; time: string | null }) => {
       if (!live) throw new Error("המקום לא נמצא");
-      await addRecommendationToDay(live, dayId);
+      return addRecToDay.add(live, dayId, time);
     },
     onSettled: () => { busyRef.current = false; },
-    onSuccess: () => {
+    onSuccess: (res) => {
       refreshHome();
-      toast.success("נוסף ליום");
+      addRecToDay.announce(res);
       setPickerOpen(false);
     },
     onError: (e: Error) => toast.error(e.message),
@@ -105,14 +107,14 @@ export function NearbyPlaceSheet({
     onError: (e: Error) => toast.error(e.message),
   });
 
-  const pickDay = (dayId: string) => {
+  const pickDay = (dayId: string, time: string | null = null) => {
     if (busyRef.current || !assertOnline()) return;
     if (today && dayId === today.dayId && inToday) {
       toast("כבר ביום הזה");
       return;
     }
     busyRef.current = true;
-    addToDay.mutate(dayId);
+    addToDay.mutate({ dayId, time });
   };
   const busy = addToDay.isPending || markVisited.isPending;
 

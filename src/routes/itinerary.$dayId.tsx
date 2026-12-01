@@ -4,7 +4,7 @@ import { motion } from "framer-motion";
 import { ChevronRight, ExternalLink, Pencil, Trash2, Plus, Check, X, Map as MapIcon, MapPin, Link2, GripVertical, Footprints, Bus, TrainFront, Navigation } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
-import { useDays, useRecs, useTrip, useHotels, dayEntriesQuery, recsQuery } from "@/hooks/use-trip";
+import { useDays, useRecs, useTrip, useHotels, dayEntriesQuery } from "@/hooks/use-trip";
 import { useActiveTripId } from "@/hooks/use-active-trip";
 import { hebDate, hebWeekday, hebWeekdayShort, daysBetween } from "@/lib/format";
 import { ENTRY_TYPES, getActiveTripId } from "@/lib/constants";
@@ -25,7 +25,7 @@ import type { MapNearbyRec } from "@/components/DayMap";
 import type { Tables } from "@/integrations/supabase/types";
 import { findRecByPlaceId, isRecPlaceDuplicateError, recDuplicateMessage } from "@/lib/rec-duplicate";
 import { parseLatLngFromMapsUrl, googleDirectionsUrl, mapsSearchUrl, TYPE_PIN_COLOR } from "@/lib/coords";
-import { resolveDayLocation, dayEndpoint, endpointDirectionsUrl, nightHotelFor, stopHotelLocation, type DayEndpoint, type StoredLocation } from "@/lib/day-location";
+import { resolveDayLocation, dayEndpoint, endpointDirectionsUrl, nightHotelFor, stopReadLocation, type DayEndpoint, type StoredLocation } from "@/lib/day-location";
 import { resolveMapsUrl } from "@/lib/maps-resolver.functions";
 import { navigationHref } from "@/lib/stop-navigation";
 import { useServerFn } from "@tanstack/react-start";
@@ -247,13 +247,21 @@ function DayDetail() {
   const recById = useMemo(() => {
     return Object.fromEntries(linkedRecs.map((r) => [r.id, r]));
   }, [linkedRecs]);
-  // Read-time only: a linked hotel, or tonight's hotel when the stop's name matches it, lends its location.
+  // The trip's saved recommendations (shared cached query): nearby lists, the stop map, and the
+  // read-time match of a name-only stop to a saved place.
+  const { data: allRecs = [], isSuccess: allRecsLoaded } = useRecs();
+  // Read-time only (stopReadLocation): linked rec, linked hotel / tonight's matching hotel, then a
+  // single saved recommendation the stop names. Nothing is written.
   const nightHotel = useMemo(() => nightHotelFor(locationHotels, day?.date), [locationHotels, day?.date]);
   const entries = useMemo(() => sortedEntries.map((entry) => ({
     ...entry,
-    linked_location: (entry.linked_recommendation_id ? recById[entry.linked_recommendation_id] : null)
-      ?? stopHotelLocation(entry, locationHotels, nightHotel),
-  })), [sortedEntries, recById, locationHotels, nightHotel]);
+    linked_location: stopReadLocation(entry, {
+      linkedRec: entry.linked_recommendation_id ? recById[entry.linked_recommendation_id] : null,
+      hotels: locationHotels,
+      nightHotel,
+      recs: allRecs,
+    }),
+  })), [sortedEntries, recById, locationHotels, nightHotel, allRecs]);
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [entryType, setEntryType] = useState<EntryType | null>(null);
@@ -597,10 +605,6 @@ function DayDetail() {
     () => (detailsFor && detailsFor.entry_type !== "note" ? coordsOf(detailsFor) : null),
     [detailsFor],
   );
-  const { data: allRecs = [], isSuccess: allRecsLoaded } = useQuery({
-    ...recsQuery(tripId),
-    enabled: (showNearby || !!detailsPoint || !!mapStopId) && !!tripId,
-  });
   const dayEntryRecIds = useMemo(() => {
     const ids = new Set<string>();
     for (const e of rawEntries as EntryRow[]) if (e.linked_recommendation_id) ids.add(e.linked_recommendation_id);
@@ -2277,6 +2281,12 @@ function EntryDetails({
   const typeLabel = ENTRY_TYPES.find((t) => t.type === entry.entry_type)?.label ?? entry.entry_type;
   const coords = coordsOf(entry);
   const hasCoords = coords != null;
+  // Point read from a saved recommendation the stop names (no own point, no link): the stop can
+  // still get its own location, so "עדכן מיקום" stays offered next to the map actions.
+  const borrowedFrom = hasCoords && !resolveDayLocation(entry) && !entry.linked_recommendation_id && !entry.linked_hotel_id
+    ? (entry.linked_location as { name?: string | null; hotel_name?: string | null } | null | undefined)
+    : null;
+  const borrowedName = borrowedFrom?.name ?? borrowedFrom?.hotel_name ?? null;
   const mapHref = coords
     ? mapsSearchUrl(coords.lat, coords.lng)
     : entry.google_maps_url;
@@ -2499,6 +2509,20 @@ function EntryDetails({
           </button>
         ) : (
           <span />
+        )}
+        {borrowedFrom && (
+          <button
+            onClick={onUpdateLocation}
+            className="col-span-2 h-11 rounded-lg border border-border bg-background flex items-center justify-center gap-2 text-sm min-h-0"
+            data-update-borrowed-location
+          >
+            <MapIcon size={14} /> עדכן מיקום
+          </button>
+        )}
+        {borrowedName && (
+          <p className="col-span-2 -mt-1 text-[11px] text-muted-foreground text-center" data-borrowed-location-note>
+            המיקום לפי <bdi>{borrowedName}</bdi> · לא נשמר בתחנה
+          </p>
         )}
         <button
           onClick={onMove}

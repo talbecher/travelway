@@ -84,3 +84,46 @@ export async function insertDayEntryAfter(
   if (!plan) throw new DayAnchorMissingError();
   return applyPlanAndInsert(row, plan);
 }
+
+/** A day row with the fields needed to resolve its read-time point (see stopReadLocation). */
+export type DayEntryGeoRow = DayOrderEntry & {
+  title: string;
+  latitude: number | string | null;
+  longitude: number | string | null;
+  google_maps_url: string | null;
+  location_name: string | null;
+  linked_recommendation_id: string | null;
+  linked_hotel_id: string | null;
+};
+
+/**
+ * "Add to day" placement for a new stop:
+ * - with a time → by time (planDayInsert / insertIndexByTime), as before;
+ * - without a time → right after the stop `chooseAnchor` returns (planDayInsertAfter), or at the
+ *   end when it returns null.
+ * Reads the day fresh, shifts only rows after the insertion point, inserts, and returns the new id
+ * and the anchor used (null when placed by time or appended).
+ */
+export async function insertDayEntryNear(
+  row: Omit<TablesInsert<"day_entries">, "display_order">,
+  chooseAnchor: (ordered: DayEntryGeoRow[]) => { id: string; title: string } | null,
+): Promise<{ id: string; after: { id: string; title: string } | null }> {
+  const { data, error } = await supabase
+    .from("day_entries")
+    .select(
+      "id, entry_type, time_of_day, display_order, title, latitude, longitude, google_maps_url, location_name, linked_recommendation_id, linked_hotel_id",
+    )
+    .eq("day_id", row.day_id)
+    .order("display_order")
+    .order("created_at");
+  if (error) throw error;
+  const ordered = ((data ?? []) as DayEntryGeoRow[]).slice().sort(compareDayEntryOrder);
+  if (row.time_of_day) {
+    const id = await applyPlanAndInsert(row, planDayInsert(ordered, { time_of_day: row.time_of_day }));
+    return { id, after: null };
+  }
+  const anchor = chooseAnchor(ordered);
+  const plan = anchor ? planDayInsertAfter(ordered, anchor.id) : null;
+  const id = await applyPlanAndInsert(row, plan ?? planDayInsert(ordered, { time_of_day: null }));
+  return { id, after: plan && anchor ? anchor : null };
+}

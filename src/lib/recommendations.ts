@@ -1,7 +1,14 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveTripId } from "@/lib/constants";
-import { resolveDayLocation } from "@/lib/day-location";
-import { insertDayEntry, insertDayEntryAfter } from "@/lib/day-entry-insert";
+import {
+  nightHotelFor,
+  resolveDayLocation,
+  stopReadLocation,
+  type NightHotel,
+  type SavedRecLocation,
+} from "@/lib/day-location";
+import { insertDayEntry, insertDayEntryAfter, insertDayEntryNear } from "@/lib/day-entry-insert";
+import { nearestStopForInsert } from "@/lib/day-near-insert";
 
 export type RecType = "food" | "attraction" | "hotel";
 
@@ -91,6 +98,57 @@ function recDayEntryRow(rec: RecForDay, dayId: string, time: string | null = nul
 export async function addRecommendationToDay(rec: RecForDay, dayId: string): Promise<void> {
   // No time on a saved recommendation → appended at the end (insertDayEntry's rule).
   await insertDayEntry(recDayEntryRow(rec, dayId));
+}
+
+/** Read-time location context of the target day (same sources as the day screen). */
+export type DayLocationContext = {
+  /** The day's date (YYYY-MM-DD), for tonight's hotel. */
+  date: string | null | undefined;
+  hotels: readonly NightHotel[];
+  /** The trip's saved recommendations: linked-rec points and the name-only saved-rec match. */
+  recs: readonly SavedRecLocation[];
+};
+
+export type AddToDayResult = { entryId: string; after: { id: string; title: string } | null; timed: boolean };
+
+/**
+ * "הוסף ליום" from the recommendations screen, "לידכם" and the day picker.
+ * - With `time`: placed by that time (insertIndexByTime), as for any timed stop.
+ * - Without: right after the day's geographically nearest stop (nearestStopForInsert, ≤ 3 km),
+ *   with stop points resolved exactly like the day screen (stopReadLocation, incl. the saved-rec
+ *   match); otherwise appended at the end as before.
+ * Returns the new day entry id (for undo) and the anchor stop, if any.
+ */
+export async function addRecommendationToDayNear(
+  rec: RecForDay,
+  dayId: string,
+  opts: { time?: string | null; ctx: DayLocationContext },
+): Promise<AddToDayResult> {
+  const time = opts.time?.trim() || null;
+  const recPoint = resolveDayLocation(rec);
+  const nightHotel = nightHotelFor(opts.ctx.hotels, opts.ctx.date);
+  const recsById = new Map(opts.ctx.recs.map((r) => [r.id, r]));
+  const { id, after } = await insertDayEntryNear(recDayEntryRow(rec, dayId, time), (ordered) =>
+    nearestStopForInsert(
+      ordered.map((e) => ({
+        id: e.id,
+        title: e.title,
+        linked_recommendation_id: e.linked_recommendation_id,
+        point: resolveDayLocation(
+          e,
+          stopReadLocation(e, {
+            linkedRec: e.linked_recommendation_id ? recsById.get(e.linked_recommendation_id) ?? null : null,
+            hotels: opts.ctx.hotels,
+            nightHotel,
+            recs: opts.ctx.recs,
+          }),
+        ),
+      })),
+      recPoint,
+      { recId: rec.id },
+    ),
+  );
+  return { entryId: id, after, timed: !!time };
 }
 
 /**
