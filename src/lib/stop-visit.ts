@@ -1,4 +1,5 @@
 import { resolveDayLocation, stopSavedRecLocation, type SavedRecLocation, type StoredLocation } from "./day-location";
+import { haversine } from "./geo";
 
 /** Stop types that get "היינו כאן" in the day stop sheet. Transport, flight, hotel and note never. */
 const VISIT_TYPES = new Set(["attraction", "food", "shopping"]);
@@ -56,10 +57,31 @@ export function stopVisitPlan<R extends SavedRecLocation & { status: VisitRecSta
     return { kind: "linked", rec, visited: rec.status === "visited" };
   }
   if (!ctx.recsLoaded) return { kind: "none" };
-  const matched = stopSavedRecLocation(stop, ctx.recs);
+  const matched = visitMatchRec(stop, ctx.recs);
   if (matched) return { kind: "matched", rec: matched, visited: matched.status === "visited" };
   const draft = newRecFromStop(stop, ctx.city);
   return draft ? { kind: "create", draft, visited: false } : { kind: "none" };
+}
+
+/** Max distance between a located stop and a located saved recommendation for a visit match. */
+export const VISIT_MATCH_MAX_KM = 0.3;
+
+/**
+ * The saved recommendation a stop's visit should mark, for the "היינו כאן" decision only (map
+ * locations still come from stopSavedRecLocation unchanged). A stop without its own point:
+ * exactly stopSavedRecLocation. A stop with its own point: the same name-signature and city rules
+ * (stopSavedRecLocation run on the stop without its point), limited to saved recommendations
+ * within VISIT_MATCH_MAX_KM of the stop's point; only a single match counts.
+ */
+export function visitMatchRec<R extends SavedRecLocation>(stop: VisitStop, recs: readonly R[]): R | null {
+  const own = resolveDayLocation(stop);
+  if (!own) return stopSavedRecLocation(stop, recs);
+  const near = recs.filter((r) => {
+    const p = resolveDayLocation(r);
+    return !!p && haversine({ lat: own.lat, lon: own.lng }, { lat: p.lat, lon: p.lng }) <= VISIT_MATCH_MAX_KM;
+  });
+  if (near.length === 0) return null;
+  return stopSavedRecLocation({ ...stop, latitude: null, longitude: null, google_maps_url: null }, near);
 }
 
 /**

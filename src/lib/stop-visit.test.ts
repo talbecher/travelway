@@ -1,6 +1,7 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { newRecFromStop, stopVisitEligible, stopVisitPlan } from "./stop-visit";
+import { newRecFromStop, stopVisitEligible, stopVisitPlan, visitMatchRec } from "./stop-visit";
+import { stopSavedRecLocation } from "./day-location";
 
 const rec = (id: string, name: string, status = "wishlist", lat = 35.0149, lng = 135.7944) => ({
   id, name, city: "Kyoto", status, latitude: lat, longitude: lng, google_maps_url: null,
@@ -101,5 +102,51 @@ describe("newRecFromStop", () => {
   test("never borrows a linked/matched location — own point only", () => {
     const d = newRecFromStop(stop({ linked_location: { latitude: 1, longitude: 2 } }));
     expect(d.latitude).toBeNull();
+  });
+});
+
+describe("visitMatchRec (stop with its own point)", () => {
+  // Eikandō, Kyoto ≈ 35.0149, 135.7944. 0.00045° lat ≈ 50 m; 0.018° lat ≈ 2 km.
+  const zen = (id: string, lat: number, lng = 135.7944, status = "wishlist") => rec(id, "Eikando Zenrin-ji", status, lat, lng);
+  const located = stop({ title: "Eikandō Zenrin-ji — שלכת", location_name: "Eikando Zenrin-ji, Kyoto", latitude: 35.0149, longitude: 135.7944 });
+
+  test("same name 50 m away → matched (map source still ignores it)", () => {
+    const r = zen("z", 35.0149 + 0.00045);
+    expect(visitMatchRec(located, [r])?.id).toBe("z");
+    const p = stopVisitPlan(located, ctx({ recs: [r] }));
+    expect(p.kind).toBe("matched");
+    expect(p.rec.id).toBe("z");
+    // stopSavedRecLocation itself is unchanged: a located stop never borrows.
+    expect(stopSavedRecLocation(located, [r])).toBeNull();
+  });
+
+  test("same name 2 km away → no match, create", () => {
+    const r = zen("far", 35.0149 + 0.018);
+    expect(visitMatchRec(located, [r])).toBeNull();
+    expect(stopVisitPlan(located, ctx({ recs: [r] })).kind).toBe("create");
+  });
+
+  test("two matches within 300 m → no match, create", () => {
+    const recs = [zen("a", 35.0149 + 0.00045), zen("b", 35.0149 - 0.0009)];
+    expect(visitMatchRec(located, recs)).toBeNull();
+    expect(stopVisitPlan(located, ctx({ recs })).kind).toBe("create");
+  });
+
+  test("near but a different name → no match", () => {
+    expect(visitMatchRec(located, [rec("k", "Nanzen-ji", "wishlist", 35.0151, 135.7944)])).toBeNull();
+  });
+
+  test("a far same-name rec does not block a single near match", () => {
+    const recs = [zen("near", 35.0149 + 0.00045), zen("far", 35.0149 + 0.018)];
+    expect(visitMatchRec(located, recs)?.id).toBe("near");
+  });
+
+  test("stop without a point → exactly stopSavedRecLocation, as before", () => {
+    const s = stop({ title: "Eikandō", location_name: "Eikando, Kyoto" });
+    const recs = [rec("eik", "Eikando"), rec("x", "Kinkakuji", "wishlist", 35.03, 135.72)];
+    expect(visitMatchRec(s, recs)).toBe(stopSavedRecLocation(s, recs));
+    expect(visitMatchRec(s, recs)?.id).toBe("eik");
+    // A same-name rec far away still matches by name only (unchanged #36/#37 rule).
+    expect(visitMatchRec(s, [rec("eik", "Eikando", "wishlist", 35.2, 135.9)])?.id).toBe("eik");
   });
 });
