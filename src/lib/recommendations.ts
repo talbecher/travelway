@@ -195,6 +195,43 @@ export async function restoreRecommendationStatus(
   if (error) throw error;
 }
 
+/** A recommendation's visit fields, as "לא ביקרנו" clears them and its undo puts them back. */
+export type RecVisitState = {
+  status: "wishlist" | "visited" | "skipped";
+  visited_at: string | null;
+  rating: number | null;
+  review: string | null;
+};
+
+/**
+ * "לא ביקרנו": status → wishlist and rating, review and visit time cleared. Returns the fields the
+ * row had just before, read from the row itself, for an exact undo.
+ */
+export async function unvisitRecommendation(recId: string): Promise<RecVisitState> {
+  const { data, error } = await supabase
+    .from("recommendations")
+    .select("status, visited_at, rating, review")
+    .eq("id", recId)
+    .single();
+  if (error) throw error;
+  const prev = data as RecVisitState;
+  const { error: upErr } = await supabase
+    .from("recommendations")
+    .update({ status: "wishlist", visited_at: null, rating: null, review: null })
+    .eq("id", recId);
+  if (upErr) throw upErr;
+  return prev;
+}
+
+/** Undo for "לא ביקרנו": puts back status, visit time, rating and review. */
+export async function restoreRecommendationVisit(recId: string, prev: RecVisitState): Promise<void> {
+  const { error } = await supabase
+    .from("recommendations")
+    .update({ status: prev.status, visited_at: prev.visited_at, rating: prev.rating, review: prev.review })
+    .eq("id", recId);
+  if (error) throw error;
+}
+
 /** Sets (or clears, with null) a day stop's link to a recommendation. */
 export async function setStopLinkedRecommendation(entryId: string, recId: string | null): Promise<void> {
   const { error } = await supabase.from("day_entries").update({ linked_recommendation_id: recId }).eq("id", entryId);

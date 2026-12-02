@@ -47,6 +47,8 @@ import { DaySnapshotsSheet } from "@/components/DaySnapshotsSheet";
 import { MarkVisitedButton, type VisitableRec } from "@/components/MarkVisited";
 import { cityFromLabel, stopVisitPlan, type StopVisitPlan } from "@/lib/stop-visit";
 import { useStopVisit } from "@/hooks/use-stop-visit";
+import { ChoiceDialog, StopRecLinkRow, StopRecUnlinkedRow, useChoiceDialog, useUnlinkStopRec } from "@/components/StopRecLink";
+import { linkedRecNameConflict, stopNamesLinkedRec } from "@/lib/stop-rec-link";
 import { ArrivalSheet } from "@/components/ArrivalSheet";
 import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
@@ -260,6 +262,10 @@ function DayDetail() {
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
   const { visitStop, ratingSheet } = useStopVisit();
+  const { unlink: unlinkStopRec, relink: relinkStopRec } = useUnlinkStopRec();
+  // The stop the open sheet just unlinked (its in-sheet "בטל").
+  const [unlinkedFrom, setUnlinkedFrom] = useState<{ entryId: string; recId: string; name: string } | null>(null);
+  const { ask: askChoice, dialog: choiceDialog } = useChoiceDialog();
   const tripId = useActiveTripId();
   const baseCurrency = useBaseCurrency();
 
@@ -274,19 +280,33 @@ function DayDetail() {
       };
       const { error } = await supabase.from("day_entries").update(patch).eq("id", entry.id);
       if (error) throw error;
-      if (entry.linked_recommendation_id) {
-        const { error: recErr } = await supabase
-          .from("recommendations")
-          .update(patch)
-          .eq("id", entry.linked_recommendation_id);
-        if (recErr) throw recErr;
-      }
+      // The linked recommendation gets the point too, but only when the stop still names it
+      // (stopNamesLinkedRec): a stop that became another place must not move that place.
+      if (!entry.linked_recommendation_id) return { recUpdated: false };
+      const { data: rec, error: readErr } = await supabase
+        .from("recommendations")
+        .select("name, city")
+        .eq("id", entry.linked_recommendation_id)
+        .maybeSingle();
+      if (readErr) throw readErr;
+      if (!rec || !stopNamesLinkedRec(entry, rec)) return { recUpdated: false, skippedRec: rec?.name ?? null };
+      const { error: recErr } = await supabase
+        .from("recommendations")
+        .update(patch)
+        .eq("id", entry.linked_recommendation_id);
+      if (recErr) throw recErr;
+      return { recUpdated: true };
     },
-    onSuccess: () => {
+    onSuccess: (res) => {
       qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
       qc.invalidateQueries({ queryKey: ["recs", tripId] });
       qc.invalidateQueries({ queryKey: ["recs"] });
-      toast.success("✅ מיקום עודכן");
+      qc.invalidateQueries({ queryKey: ["linked-recs"] });
+      toast.success(
+        res && "skippedRec" in res && res.skippedRec
+          ? `✅ מיקום התחנה עודכן (ההמלצה ${res.skippedRec} לא שונתה)`
+          : "✅ מיקום עודכן",
+      );
       setEditLocationEntry(null);
     },
     onError: (e: Error) => toast.error(e.message),
@@ -511,9 +531,51 @@ function DayDetail() {
     return { added, skipped, failed };
   }
 
-  /** "היינו כאן" in the stop sheet (shared useStopVisit; closes the sheet first, as before). */
+  /** "נתק המלצה" in the stop sheet; the open sheet's copy of the stop follows (and its undo). */
+  const followDetails = (entryId: string) => (linkedId: string | null) =>
+    setDetailsFor((prev) => (prev && prev.id === entryId ? { ...prev, linked_recommendation_id: linkedId } : prev));
+  function unlinkDetailsStop(entry: EntryRow) {
+    const recId = entry.linked_recommendation_id;
+    if (!recId) return;
+    const name = recById[recId]?.name ?? "";
+    void unlinkStopRec(entry.id, recId, followDetails(entry.id)).then((ok) => {
+      if (ok) setUnlinkedFrom({ entryId: entry.id, recId, name });
+    });
+  }
+  function relinkDetailsStop() {
+    const u = unlinkedFrom;
+    if (!u) return;
+    void relinkStopRec(u.entryId, u.recId, followDetails(u.entryId)).then((ok) => {
+      if (ok) setUnlinkedFrom(null);
+    });
+  }
+
+  /**
+   * "היינו כאן" in the stop sheet (shared useStopVisit; closes the sheet first, as before). A stop
+   * that names another place than its linked recommendation asks first: unlink (default), or
+   * go on with that recommendation.
+   */
   async function handleStopVisit(entry: EntryRow, plan: StopVisitPlan<VisitableRec>) {
     if (plan.kind === "none") return;
+    const linked = plan.kind === "linked" ? recById[plan.rec.id] : undefined;
+    if (linked && linkedRecNameConflict(entry, linked)) {
+      askChoice({
+        title: `התחנה מקושרת ל-${linked.name}`,
+        description: `"${entry.title}" נראית כמו מקום אחר. לנתק את ההמלצה לפני סימון הביקור?`,
+        choices: [
+          { label: "נתק המלצה", primary: true, testId: "visit-unlink", onSelect: () => unlinkDetailsStop(entry) },
+          {
+            label: plan.visited ? `עריכת הדירוג של ${linked.name}` : `סמן ביקור ב-${linked.name}`,
+            testId: "visit-keep",
+            onSelect: () => {
+              setDetailsFor(null);
+              void visitStop(entry, plan);
+            },
+          },
+        ],
+      });
+      return;
+    }
     setDetailsFor(null);
     await visitStop(entry, plan);
   }
@@ -617,6 +679,10 @@ function DayDetail() {
         : { kind: "none" },
     [detailsFor, recById, allRecs, allRecsLoaded, day?.city_label],
   );
+  const detailsLinkConflict = useMemo(() => {
+    const rec = detailsFor?.linked_recommendation_id ? recById[detailsFor.linked_recommendation_id] : undefined;
+    return !!detailsFor && !!rec && linkedRecNameConflict(detailsFor, rec);
+  }, [detailsFor, recById]);
   // "איך מגיעים לכאן": the located stop the arrival sheet targets (closes the details sheet).
   const [arrivalForId, setArrivalForId] = useState<string | null>(null);
   const arrivalStops = useMemo(
@@ -1640,7 +1706,7 @@ function DayDetail() {
       {/* Entry details sheet */}
       <BottomSheet
         open={!!detailsFor}
-        onOpenChange={(o) => !o && setDetailsFor(null)}
+        onOpenChange={(o) => { if (!o) { setDetailsFor(null); setUnlinkedFrom(null); } }}
         title={detailsFor?.title}
       >
         {detailsFor && (
@@ -1660,6 +1726,14 @@ function DayDetail() {
             recById={recById}
             visitPlan={detailsVisitPlan}
             onVisit={(plan) => void handleStopVisit(detailsFor, plan)}
+            linkConflict={detailsLinkConflict}
+            onUnlink={() => unlinkDetailsStop(detailsFor)}
+            unlinkedRecName={
+              unlinkedFrom && unlinkedFrom.entryId === detailsFor.id && !detailsFor.linked_recommendation_id
+                ? unlinkedFrom.name
+                : null
+            }
+            onRelink={relinkDetailsStop}
             onArrival={() => { setArrivalForId(detailsFor.id); setDetailsFor(null); }}
             nearby={detailsNearby && allRecsLoaded ? detailsNearby : null}
             nearbyInDay={dayLinkedRecIds}
@@ -1827,6 +1901,7 @@ function DayDetail() {
       <DayShareSheet open={shareOpen} onOpenChange={setShareOpen} day={day} entries={entries} />
 
       {ratingSheet}
+      {choiceDialog}
 
 
 
@@ -2228,7 +2303,7 @@ function SortableEntry({
 
 function EntryDetails({
   entry, dayId, onEdit, onUpdateLocation, onMove, onDelete, onClose, recById, visitPlan, onVisit, onArrival,
-  nearby, nearbyInDay, addingNearby, onAddNearby, onShowOnMap,
+  nearby, nearbyInDay, addingNearby, onAddNearby, onShowOnMap, linkConflict, onUnlink, unlinkedRecName, onRelink,
 }: {
   entry: EntryRow;
   dayId: string;
@@ -2237,7 +2312,14 @@ function EntryDetails({
   onMove: () => void;
   onDelete: () => void;
   onClose: () => void;
-  recById?: Record<string, { status: string; rating: number | null; city: string | null; notes: string | null; google_rating: number | null; google_maps_url: string | null; photo_url: string | null }>;
+  recById?: Record<string, { name: string; status: string; rating: number | null; city: string | null; notes: string | null; google_rating: number | null; google_maps_url: string | null; photo_url: string | null }>;
+  /** The stop names another place than its linked recommendation (linkedRecNameConflict). */
+  linkConflict?: boolean;
+  /** "נתק המלצה" for a linked stop. */
+  onUnlink?: () => void;
+  /** Just unlinked in this sheet: the recommendation's name, and its "בטל". */
+  unlinkedRecName?: string | null;
+  onRelink?: () => void;
   /** "היינו כאן" path (stopVisitPlan); kind "none" hides the button. */
   visitPlan?: StopVisitPlan<VisitableRec>;
   onVisit?: (plan: StopVisitPlan<VisitableRec>) => void;
@@ -2379,12 +2461,13 @@ function EntryDetails({
             + הוסף שעה
           </button>
         )}
-        {entry.linked_recommendation_id && (
-          <span className="inline-flex items-center gap-1 text-[11px] text-[color:var(--accent-3)]">
-            <Link2 size={12} /> מסונכרן עם המלצות
-          </span>
-        )}
       </div>
+      {entry.linked_recommendation_id && onUnlink && (
+        <StopRecLinkRow recName={linkedRec?.name ?? null} conflict={!!linkConflict} onUnlink={onUnlink} />
+      )}
+      {!entry.linked_recommendation_id && unlinkedRecName != null && onRelink && (
+        <StopRecUnlinkedRow recName={unlinkedRecName} onUndo={onRelink} />
+      )}
 
       {/* Location */}
       {entry.location_name && (
@@ -2419,6 +2502,7 @@ function EntryDetails({
         <div className="rounded-lg border border-border bg-muted/40 p-3 space-y-1.5">
           <div className="text-[11px] font-medium text-muted-foreground">
             {isVisited ? "✅ ביקרתם כאן" : "⭐ מתוך ההמלצות שלך"}
+            {linkConflict && <> · <bdi>{linkedRec.name}</bdi></>}
           </div>
           <div className="flex items-center gap-2 flex-wrap text-[12px]">
             {typeof linkedRec.google_rating === "number" && (
@@ -3771,8 +3855,15 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
   const [manualMode, setManualMode] = useState(!!existing);
   const resolver = useResolveMapsUrl(initialCoords);
   useEffect(() => { setResolvedCoords(resolver.resolved); }, [resolver.resolved]);
+  // The stop's recommendation link. Choosing another place ("שנה" / a search result) drops it;
+  // a manual rename that no longer names the linked recommendation asks before saving.
+  const [linkedId, setLinkedId] = useState<string | null>(existing?.linked_recommendation_id ?? null);
+  const { data: tripRecs = [] } = useRecs();
+  const linkedRec = linkedId ? tripRecs.find((r) => r.id === linkedId) : undefined;
+  const [unlinkAsk, setUnlinkAsk] = useState(false);
 
   function handlePlace(p: SelectedPlace) {
+    setLinkedId(null);
     setName(p.name);
     setArea(p.address);
     setMapsUrl(p.google_maps_url);
@@ -3783,6 +3874,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
   }
 
   function clearPlace() {
+    setLinkedId(null);
     setPlaceSelected(null);
     setName("");
     setArea("");
@@ -3792,53 +3884,74 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
     setPhotoUrl(null);
   }
 
+  async function save(keepLink: string | null) {
+    if (!assertOnline()) return;
+    const selectedLocation = placeCoords ?? resolveDayLocation({ google_maps_url: mapsUrl });
+    let link: string | null = keepLink;
+    if (!existing && saveToRecs) {
+      try {
+        link = await saveRecommendation({
+          type: recType, name: name.trim(), city: area || null,
+          google_maps_url: mapsUrl || null, notes: notes || null,
+          address: area || null,
+          latitude: selectedLocation?.lat ?? null, longitude: selectedLocation?.lng ?? null,
+          provider: selectedPlaceId ? "google" : null, provider_place_id: selectedPlaceId,
+        });
+        // the recommendation now exists even if the day entry below fails
+        qc.invalidateQueries({ queryKey: ["recs"] });
+      } catch (err) {
+        if (isRecPlaceDuplicateError(err)) {
+          const saved = await findRecByPlaceId(getActiveTripId(), selectedPlaceId);
+          toast.error(recDuplicateMessage(saved));
+        } else toast.error((err as Error).message);
+      }
+    }
+    const description = recType === "food"
+      ? [foodType && `סוג: ${foodType}`, notes && `הערות: ${notes}`].filter(Boolean).join("\n")
+      : notes;
+    let c: { lat: number; lng: number } | null = placeCoords;
+    if (!c) {
+      const local = resolveDayLocation({ google_maps_url: mapsUrl });
+      const awaited = mapsUrl && !local && !resolvedCoords
+        ? await resolver.tryResolve(mapsUrl)
+        : null;
+      c = local ?? resolvedCoords ?? awaited;
+    }
+    mut.mutate({
+      entry_type: recType, title: name.trim(),
+      description: description || null, time_of_day: time || null,
+      icon_emoji: recType === "food" ? "🍜" : "⛩",
+      location_name: area || null, google_maps_url: mapsUrl || null,
+      linked_recommendation_id: link,
+      latitude: c?.lat ?? null, longitude: c?.lng ?? null,
+      photo_url: photoUrl,
+      display_order: existing?.display_order ?? defaultOrder,
+    }, { onSuccess: onDone });
+  }
+
   return (
-    <form onSubmit={async (e) => {
+    <form onSubmit={(e) => {
       e.preventDefault();
       if (!assertOnline()) return;
       if (!name.trim()) { toast.error(recType === "food" ? "שם המסעדה חסר" : "שם האטרקציה חסר"); return; }
-      const selectedLocation = placeCoords ?? resolveDayLocation({ google_maps_url: mapsUrl });
-      let linkedId: string | null = existing?.linked_recommendation_id ?? null;
-      if (!existing && saveToRecs) {
-        try {
-          linkedId = await saveRecommendation({
-            type: recType, name: name.trim(), city: area || null,
-            google_maps_url: mapsUrl || null, notes: notes || null,
-            address: area || null,
-            latitude: selectedLocation?.lat ?? null, longitude: selectedLocation?.lng ?? null,
-            provider: selectedPlaceId ? "google" : null, provider_place_id: selectedPlaceId,
-          });
-          // the recommendation now exists even if the day entry below fails
-          qc.invalidateQueries({ queryKey: ["recs"] });
-        } catch (err) {
-          if (isRecPlaceDuplicateError(err)) {
-            const saved = await findRecByPlaceId(getActiveTripId(), selectedPlaceId);
-            toast.error(recDuplicateMessage(saved));
-          } else toast.error((err as Error).message);
-        }
+      // A manual rename whose name no longer shares a word with the linked recommendation asks.
+      const renamed = !!existing && name.trim() !== existing.title.trim();
+      if (renamed && linkedRec && linkedRecNameConflict({ title: name }, linkedRec)) {
+        setUnlinkAsk(true);
+        return;
       }
-      const description = recType === "food"
-        ? [foodType && `סוג: ${foodType}`, notes && `הערות: ${notes}`].filter(Boolean).join("\n")
-        : notes;
-      let c: { lat: number; lng: number } | null = placeCoords;
-      if (!c) {
-        const local = resolveDayLocation({ google_maps_url: mapsUrl });
-        const awaited = mapsUrl && !local && !resolvedCoords
-          ? await resolver.tryResolve(mapsUrl)
-          : null;
-        c = local ?? resolvedCoords ?? awaited;
-      }
-      mut.mutate({
-        entry_type: recType, title: name.trim(),
-        description: description || null, time_of_day: time || null,
-        icon_emoji: recType === "food" ? "🍜" : "⛩",
-        location_name: area || null, google_maps_url: mapsUrl || null,
-        linked_recommendation_id: linkedId,
-        latitude: c?.lat ?? null, longitude: c?.lng ?? null,
-        photo_url: photoUrl,
-        display_order: existing?.display_order ?? defaultOrder,
-      }, { onSuccess: onDone });
+      void save(linkedId);
     }} className="space-y-3">
+      <ChoiceDialog
+        open={unlinkAsk}
+        title={`התחנה מקושרת ל-${linkedRec?.name ?? ""}. לנתק?`}
+        description="השם החדש לא תואם להמלצה המקושרת."
+        onCancel={() => setUnlinkAsk(false)}
+        choices={[
+          { label: "נתק", primary: true, testId: "edit-unlink", onSelect: () => { setUnlinkAsk(false); setLinkedId(null); void save(null); } },
+          { label: "השאר", testId: "edit-keep", onSelect: () => { setUnlinkAsk(false); void save(linkedId); } },
+        ]}
+      />
       {!manualMode && !placeSelected && !existing && (
         <SavedRecsPicker
           recType={recType}
