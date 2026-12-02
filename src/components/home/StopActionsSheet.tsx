@@ -5,6 +5,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Map as MapIcon,
+  MapPin,
   MapPinOff,
   Navigation,
   X,
@@ -12,10 +13,13 @@ import {
 import { BottomSheet } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { MapSkeleton } from "@/components/MapSkeleton";
-import { MarkVisitedButton } from "@/components/MarkVisited";
+import { MarkVisitedButton, type VisitableRec } from "@/components/MarkVisited";
+import { useStopVisit } from "@/hooks/use-stop-visit";
 import { RecDescription } from "@/components/RecDescription";
 import type { MapNearbyRec } from "@/components/DayMap";
-import { resolveDayLocation } from "@/lib/day-location";
+import { resolveDayLocation, type StoredLocation } from "@/lib/day-location";
+import { stopPoint } from "@/lib/home-stop-location";
+import { stopVisitPlan, type StopVisitPlan } from "@/lib/stop-visit";
 import { DAY_NEARBY_RECS_KM, stopNearbyRecs, type NearbyRecInput } from "@/lib/day-nearby-recs";
 import { fmtDistance } from "@/lib/geo";
 import { recTypeIcon } from "@/lib/recommendations";
@@ -35,13 +39,20 @@ export type StopActionsEntry = {
   longitude?: number | string | null;
   google_maps_url?: string | null;
   linked_recommendation_id?: string | null;
+  linked_hotel_id?: string | null;
+  photo_url?: string | null;
+  /** Read-time location (withReadLocations), as on the day screen. */
+  linked_location?: StoredLocation | null;
+  recommendations?: StoredLocation | null;
 };
 
-export type StopActionsRec = NearbyRecInput & {
-  latitude?: number | string | null;
-  longitude?: number | string | null;
-  notes?: string | null;
-};
+export type StopActionsRec = NearbyRecInput &
+  VisitableRec & {
+    latitude?: number | string | null;
+    longitude?: number | string | null;
+    notes?: string | null;
+    city?: string | null;
+  };
 
 const optionClass =
   "flex min-h-14 w-full items-center gap-3 rounded-xl border border-border bg-card px-3.5 text-right text-[15px] font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring";
@@ -52,14 +63,21 @@ export function StopActionsSheet({
   entry,
   stopNumber,
   recs,
+  recsLoaded = true,
+  city = null,
   onClose,
 }: {
   dayId: string;
   entry: StopActionsEntry | null;
   stopNumber: number;
   recs: StopActionsRec[];
+  /** The trip's saved list has loaded (no "create" while it is unknown). */
+  recsLoaded?: boolean;
+  /** The day's city (new recommendations from "היינו כאן"). */
+  city?: string | null;
   onClose: () => void;
 }) {
+  const { visitStop, ratingSheet } = useStopVisit();
   const [view, setView] = useState<"actions" | "map">("actions");
   const [selectedRecId, setSelectedRecId] = useState<string | null>(null);
   // Keep the last stop while the sheet animates closed.
@@ -82,8 +100,17 @@ export function StopActionsSheet({
   const isNote = shown?.entry_type === "note";
   const description = stopDescription(shown, linkedRec);
   const point = useMemo(
-    () => (shown && !isNote ? resolveDayLocation(shown, linkedRec) : null),
+    // The day screen's source (stopPoint over withReadLocations), else the linked rec in the list.
+    () => (shown && !isNote ? (stopPoint(shown) ?? resolveDayLocation(shown, linkedRec)) : null),
     [shown, isNote, linkedRec],
+  );
+  // "היינו כאן": the same plan as the day screen's stop sheet (attraction / food only).
+  const visitPlan = useMemo<StopVisitPlan<VisitableRec>>(
+    () =>
+      shown
+        ? stopVisitPlan(shown, { linkedRec, recs, recsLoaded, city })
+        : { kind: "none" },
+    [shown, linkedRec, recs, recsLoaded, city],
   );
   const navHref =
     shown && !isNote
@@ -120,6 +147,7 @@ export function StopActionsSheet({
   const selected = selectedRecId ? (nearby.find((i) => i.rec.id === selectedRecId) ?? null) : null;
 
   return (
+    <>
     <BottomSheet
       open={!!entry}
       onOpenChange={(o) => !o && onClose()}
@@ -149,6 +177,39 @@ export function StopActionsSheet({
               <span className="flex-1">נווט ליעד</span>
             </a>
           )}
+          {visitPlan.kind !== "none" &&
+            (visitPlan.visited ? (
+              <button
+                type="button"
+                className={optionClass}
+                onClick={() => {
+                  onClose();
+                  void visitStop(shown, visitPlan);
+                }}
+                aria-label="ביקרתם · עריכת דירוג"
+                data-stop-visited
+              >
+                <MapPin size={19} className="shrink-0 text-action-visited" aria-hidden="true" />
+                <span className="flex-1 font-semibold text-action-visited">
+                  ביקרתם ✓
+                  {typeof visitPlan.rec.rating === "number" && ` · ★${visitPlan.rec.rating}`}
+                </span>
+                <span className="shrink-0 text-[12px] text-muted-foreground">עריכת דירוג</span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                className={optionClass}
+                onClick={() => {
+                  onClose();
+                  void visitStop(shown, visitPlan);
+                }}
+                data-stop-visit={visitPlan.kind}
+              >
+                <MapPin size={19} className="shrink-0 text-action-visited" aria-hidden="true" />
+                <span className="flex-1">היינו כאן</span>
+              </button>
+            ))}
           {point ? (
             <button type="button" className={optionClass} onClick={() => setView("map")}>
               <MapIcon
@@ -278,5 +339,7 @@ export function StopActionsSheet({
         </div>
       )}
     </BottomSheet>
+    {ratingSheet}
+    </>
   );
 }

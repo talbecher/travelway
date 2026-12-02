@@ -1,6 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { newRecFromStop, stopVisitEligible, stopVisitPlan, visitMatchRec } from "./stop-visit";
+import { cityFromLabel, newRecFromStop, stopVisitEligible, stopVisitPlan, visitMatchRec } from "./stop-visit";
 import { stopSavedRecLocation } from "./day-location";
 
 const rec = (id: string, name: string, status = "wishlist", lat = 35.0149, lng = 135.7944) => ({
@@ -148,5 +148,16 @@ describe("visitMatchRec (stop with its own point)", () => {
     expect(visitMatchRec(s, recs)?.id).toBe("eik");
     // A same-name rec far away still matches by name only (unchanged #36/#37 rule).
     expect(visitMatchRec(s, [rec("eik", "Eikando", "wishlist", 35.2, 135.9)])?.id).toBe("eik");
+  });
+});
+
+describe("cityFromLabel", () => {
+  test("first part of a day's city label", () => {
+    expect(cityFromLabel("טוקיו · שינג׳וקו")).toBe("טוקיו");
+    expect(cityFromLabel("Kyoto, Japan")).toBe("Kyoto");
+    expect(cityFromLabel("Osaka / Nara")).toBe("Osaka");
+    expect(cityFromLabel("קיוטו - ארשיאמה")).toBe("קיוטו");
+    expect(cityFromLabel("X")).toBe("");
+    expect(cityFromLabel(null)).toBe("");
   });
 });

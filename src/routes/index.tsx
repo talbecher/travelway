@@ -38,6 +38,8 @@ import { ActiveTripHero } from "@/components/home/ActiveTripHero";
 import { NearMeTile } from "@/components/home/NearMeTile";
 import { TodayStopsList } from "@/components/home/TodayStopsList";
 import { StopActionsSheet } from "@/components/home/StopActionsSheet";
+import { withReadLocations } from "@/lib/home-stop-location";
+import { cityFromLabel } from "@/lib/stop-visit";
 import { NearbyPlaceSheet, type NearbyPlaceSelection, type NearbyToday } from "@/components/home/NearbyPlaceSheet";
 import { useMarkVisited } from "@/components/MarkVisited";
 import { clearPendingNav, pendingNavHighlightId, promotePendingNav, readPendingNav, shouldClearPendingNav, writePendingNav, type PendingNav } from "@/lib/nearby-pending-nav";
@@ -352,6 +354,7 @@ type EntrySlim = {
   longitude?: number | string | null;
   google_maps_url?: string | null;
   linked_recommendation_id?: string | null;
+  linked_hotel_id?: string | null;
   recommendations?: {
     city?: string | null;
     latitude?: number | string | null;
@@ -568,7 +571,7 @@ function Home() {
   const { data: expenses = [] } = useExpenses();
   const baseCurrency = useBaseCurrency();
   const { data: days = [], isLoading: daysLoading, isError: daysError, refetch: refetchDays } = useDays();
-  const { data: recs = [] } = useRecs();
+  const { data: recs = [], isSuccess: recsLoaded } = useRecs();
   const { data: hotels = [] } = useHotels();
   const tripIsActive = useTripIsActive();
   const isOnline = useOnline();
@@ -597,7 +600,7 @@ function Home() {
     queryFn: async () => {
       const { data, error } = await supabase
         .from("day_entries")
-        .select("id, day_id, entry_type, icon_emoji, title, description, location_name, time_of_day, display_order, photo_url, latitude, longitude, google_maps_url, linked_recommendation_id, recommendations(city, latitude, longitude, google_maps_url), itinerary_days!inner(trip_id, version_id)")
+        .select("id, day_id, entry_type, icon_emoji, title, description, location_name, time_of_day, display_order, photo_url, latitude, longitude, google_maps_url, linked_recommendation_id, linked_hotel_id, recommendations(city, latitude, longitude, google_maps_url), itinerary_days!inner(trip_id, version_id)")
         .eq("itinerary_days.trip_id", tripId)
         .eq("itinerary_days.version_id", activeVersion!.id)
         .order("display_order")
@@ -638,6 +641,16 @@ function Home() {
   const todayDay = useMemo(() => {
     return days.find((d) => d.date === todayKey) ?? null;
   }, [days, todayKey]);
+  // Today's stops with the day screen's read-time location (stopReadLocation: linked rec, linked /
+  // night hotel, a saved rec the stop names). Read-only; used by "היום שלכם", the stops list and
+  // the stop sheet so they agree with the day screen.
+  const todayLocatedEntries = useMemo(
+    () =>
+      todayDay
+        ? withReadLocations(entriesByDay[todayDay.id] ?? [], { recs, hotels, date: todayDay.date })
+        : [],
+    [todayDay, entriesByDay, recs, hotels],
+  );
 
   // "Near you" sheet: today's day and the recommendations it already links (no duplicate add).
   const nearbyToday = useMemo<NearbyToday | null>(() => {
@@ -927,19 +940,21 @@ function Home() {
         ) : !todayDay ? (
           <ActiveTodayMissingCard />
         ) : (
-          <ActiveTodayCard dayId={todayDay.id} entries={todayEntries} onStopTap={setActionStopId} />
+          <ActiveTodayCard dayId={todayDay.id} entries={todayLocatedEntries} onStopTap={setActionStopId} />
         )}
 
         {!todayDataFailed && !todayDataPending && todayDay && todayEntries.length > 0 && (
-          <TodayStopsList dayId={todayDay.id} entries={todayEntries} onStopTap={setActionStopId} />
+          <TodayStopsList dayId={todayDay.id} entries={todayLocatedEntries} onStopTap={setActionStopId} />
         )}
 
         {todayDay && (
           <StopActionsSheet
             dayId={todayDay.id}
-            entry={todayEntries.find((entry) => entry.id === actionStopId) ?? null}
-            stopNumber={todayEntries.findIndex((entry) => entry.id === actionStopId) + 1}
+            entry={todayLocatedEntries.find((entry) => entry.id === actionStopId) ?? null}
+            stopNumber={todayLocatedEntries.findIndex((entry) => entry.id === actionStopId) + 1}
             recs={recs}
+            recsLoaded={recsLoaded}
+            city={cityFromLabel(todayDay.city_label) || null}
             onClose={() => setActionStopId(null)}
           />
         )}
