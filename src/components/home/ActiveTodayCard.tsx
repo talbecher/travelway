@@ -2,6 +2,8 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, ChevronDown, ChevronLeft, Clock, MapPin, Navigation, Route } from "lucide-react";
 import { canNavigate, navigationHref } from "@/lib/stop-navigation";
+import type { StoredLocation } from "@/lib/day-location";
+import { stopNavTarget } from "@/lib/home-stop-location";
 
 export type ActiveTodayEntry = {
   id: string;
@@ -14,7 +16,13 @@ export type ActiveTodayEntry = {
   latitude?: number | string | null;
   longitude?: number | string | null;
   google_maps_url?: string | null;
+  /** Read-time location (withReadLocations), as on the day screen. */
+  linked_location?: StoredLocation | null;
+  recommendations?: StoredLocation | null;
 };
+
+/** Navigation by the stop's resolved point (own, linked rec/hotel, or a saved rec it names). */
+const navTarget = (entry: ActiveTodayEntry) => stopNavTarget(entry, entry.title);
 
 type DisplayEntry = {
   entry: ActiveTodayEntry;
@@ -84,9 +92,9 @@ function EntryRow({ item, emphasized, onTap }: { item: DisplayEntry; emphasized?
         )}
       </div>
       </Body>
-      {canNavigate(entry) && (
+      {canNavigate(navTarget(entry)) && (
         <a
-          href={navigationHref(entry)}
+          href={navigationHref(navTarget(entry))}
           target="_blank"
           rel="noreferrer"
           aria-label="ניווט"
@@ -164,7 +172,7 @@ export function ActiveTodayCard({
   const next = timed.find((item) => (item.entry.time_of_day ?? "").slice(0, 5) > currentTime) ?? null;
   const navigationTarget = timed.length > 0
     ? next?.entry ?? reached?.entry ?? null
-    : indexedEntries.find((item) => canNavigate(item.entry))?.entry ?? null;
+    : indexedEntries.find((item) => canNavigate(navTarget(item.entry)))?.entry ?? null;
 
   if (entries.length === 0) {
     return (
@@ -205,7 +213,7 @@ export function ActiveTodayCard({
         {remainingCount > 0 && <p className="mr-9 mt-1 text-[11px] text-muted-foreground">{remainingCount === 1 ? "ועוד תחנה אחת בהמשך היום" : `ועוד ${remainingCount} תחנות בהמשך היום`}</p>}
       </div>
       <Link to="/itinerary/$dayId" params={{ dayId }} className="flex min-h-11 w-full items-center justify-center rounded-lg bg-[color:var(--accent)] px-4 font-semibold text-[color:var(--accent-foreground)]">פתחו את היום</Link>
-      {navigationTarget && <a href={navigationHref(navigationTarget)} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-1.5 text-[13px] font-medium text-[color:var(--accent)]"><Navigation size={15} /> ניווט אל {navigationTarget.title}</a>}
+      {navigationTarget && <a href={navigationHref(navTarget(navigationTarget))} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-1.5 text-[13px] font-medium text-[color:var(--accent)]"><Navigation size={15} /> ניווט אל {navigationTarget.title}</a>}
     </CardShell>
   );
 }

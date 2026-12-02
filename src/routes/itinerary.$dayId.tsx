@@ -11,16 +11,7 @@ import { ENTRY_TYPES, getActiveTripId } from "@/lib/constants";
 import { BottomSheet } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { DayDocumentsRow } from "@/components/DayDocuments";
-import {
-  saveRecommendation,
-  addRecommendationToDay,
-  recTypeIcon,
-  markRecommendationVisited,
-  restoreRecommendationStatus,
-  setStopLinkedRecommendation,
-  createVisitedRecommendation,
-  deleteRecommendation,
-} from "@/lib/recommendations";
+import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
 import { insertDayEntry } from "@/lib/day-entry-insert";
 import { renumberUpdates, sortByTimeKeepingFixed } from "@/lib/day-insert-order";
 import {
@@ -53,8 +44,9 @@ import { syncHotelToItinerary } from "@/lib/hotels";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
 import { DaySnapshotsSheet } from "@/components/DaySnapshotsSheet";
-import { MarkVisitedButton, useMarkVisited, type VisitableRec } from "@/components/MarkVisited";
-import { stopVisitPlan, type StopVisitPlan } from "@/lib/stop-visit";
+import { MarkVisitedButton, type VisitableRec } from "@/components/MarkVisited";
+import { cityFromLabel, stopVisitPlan, type StopVisitPlan } from "@/lib/stop-visit";
+import { useStopVisit } from "@/hooks/use-stop-visit";
 import { ArrivalSheet } from "@/components/ArrivalSheet";
 import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
@@ -67,11 +59,6 @@ import { StopMapSheet } from "@/components/StopMapSheet";
 /** Discover is on unless the flag explicitly turns it off. */
 const DISCOVER_ENABLED = import.meta.env.VITE_DISCOVER_ENABLED !== "false";
 
-/** "טוקיו · שינג׳וקו" → "טוקיו". Returns "" when no clear city can be read. */
-function cityFromLabel(label: string | null | undefined): string {
-  const first = (label ?? "").split(/[·|,\/]|\s-\s/)[0]?.trim() ?? "";
-  return first.length >= 2 ? first : "";
-}
 
 
 
@@ -272,7 +259,7 @@ function DayDetail() {
   const discoverVisible = DISCOVER_ENABLED && discoverAllowed;
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const { markVisited, markVisitedWith, openRating, ratingSheet } = useMarkVisited();
+  const { visitStop, ratingSheet } = useStopVisit();
   const tripId = useActiveTripId();
   const baseCurrency = useBaseCurrency();
 
@@ -524,63 +511,11 @@ function DayDetail() {
     return { added, skipped, failed };
   }
 
-  /**
-   * "היינו כאן" in the stop sheet, by plan (stopVisitPlan): linked → the shared quick visit;
-   * matched → mark that saved recommendation visited and link the stop to it; create → a new
-   * visited recommendation from the stop, linked to it. Each "בטל" reverses exactly its writes.
-   * Already visited → the rating editor.
-   */
+  /** "היינו כאן" in the stop sheet (shared useStopVisit; closes the sheet first, as before). */
   async function handleStopVisit(entry: EntryRow, plan: StopVisitPlan<VisitableRec>) {
     if (plan.kind === "none") return;
     setDetailsFor(null);
-    if (plan.kind !== "create" && plan.visited) {
-      openRating(plan.rec);
-      return;
-    }
-    if (plan.kind === "linked") {
-      await markVisited(plan.rec);
-      return;
-    }
-    if (plan.kind === "matched") {
-      const rec = plan.rec;
-      const prev = { status: rec.status, visited_at: rec.visited_at };
-      await markVisitedWith(
-        `stop:${entry.id}`,
-        async () => {
-          await markRecommendationVisited(rec);
-          try {
-            await setStopLinkedRecommendation(entry.id, rec.id);
-          } catch (e) {
-            await restoreRecommendationStatus(rec.id, prev).catch(() => {});
-            throw e;
-          }
-          return { ...rec, status: "visited" };
-        },
-        async () => {
-          await setStopLinkedRecommendation(entry.id, null);
-          await restoreRecommendationStatus(rec.id, prev);
-        },
-      );
-      return;
-    }
-    const draft = plan.draft;
-    await markVisitedWith(
-      `stop:${entry.id}`,
-      async () => {
-        const rec = await createVisitedRecommendation(draft, tripId);
-        try {
-          await setStopLinkedRecommendation(entry.id, rec.id);
-        } catch (e) {
-          await deleteRecommendation(rec.id).catch(() => {});
-          throw e;
-        }
-        return rec;
-      },
-      async (rec) => {
-        await setStopLinkedRecommendation(entry.id, null);
-        await deleteRecommendation(rec.id);
-      },
-    );
+    await visitStop(entry, plan);
   }
 
   const sensors = useSensors(

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { ChevronDown, Clock, ListOrdered, Navigation } from "lucide-react";
-import { resolveDayLocation } from "@/lib/day-location";
+import type { StoredLocation } from "@/lib/day-location";
+import { stopNavTarget } from "@/lib/home-stop-location";
 import { navigationHref } from "@/lib/stop-navigation";
 import { todayStopsTimeline } from "@/lib/today-stops";
 
@@ -16,6 +17,9 @@ export type TodayStopsEntry = {
   latitude?: number | string | null;
   longitude?: number | string | null;
   google_maps_url?: string | null;
+  /** Read-time location (withReadLocations), as on the day screen. */
+  linked_location?: StoredLocation | null;
+  recommendations?: StoredLocation | null;
 };
 
 const ICONS: Record<string, string> = {
@@ -35,13 +39,7 @@ function hhmmNow(d: Date) {
 /** Same link as the Live Now card, with the day screen's resolved coordinates. Notes have none. */
 function stopHref(entry: TodayStopsEntry) {
   if (entry.entry_type === "note") return null;
-  const point = resolveDayLocation(entry);
-  return navigationHref({
-    title: entry.location_name?.trim() || entry.title,
-    latitude: point?.lat ?? null,
-    longitude: point?.lng ?? null,
-    google_maps_url: entry.google_maps_url,
-  });
+  return navigationHref(stopNavTarget(entry, entry.location_name?.trim() || entry.title));
 }
 
 function RowTarget({

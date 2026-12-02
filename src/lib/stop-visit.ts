@@ -106,3 +106,9 @@ export function newRecFromStop(stop: VisitStop, city?: string | null): NewRecFro
     photo_url: stop.photo_url?.trim() || null,
   };
 }
+
+/** "טוקיו · שינג׳וקו" → "טוקיו". Returns "" when no clear city can be read (a day's city_label). */
+export function cityFromLabel(label: string | null | undefined): string {
+  const first = (label ?? "").split(/[·|,/]|\s-\s/)[0]?.trim() ?? "";
+  return first.length >= 2 ? first : "";
+}
