@@ -3,13 +3,17 @@ import { BottomSheet } from "@/components/BottomSheet";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
+import { ChoiceDialog } from "@/components/StopRecLink";
+import { assertOnline } from "@/hooks/use-online";
+import { restoreRecommendationVisit, unvisitRecommendation } from "@/lib/recommendations";
 
 interface RatingSheetProps {
   recId: string;
   recName: string;
   initialRating?: number;
   initialReview?: string;
-  onClose: () => void;
+  /** "unvisited": closed by "לא ביקרנו" (the visit was cancelled, so no expense offer follows). */
+  onClose: (reason?: "unvisited") => void;
 }
 
 const REACTIONS: { emoji: string; label: string; rating: number }[] = [
@@ -30,6 +34,43 @@ export function RatingSheet({
   const [rating, setRating] = useState<number | undefined>(initialRating);
   const [review, setReview] = useState(initialReview ?? "");
   const [saving, setSaving] = useState(false);
+  const [askUnvisit, setAskUnvisit] = useState(false);
+
+  /** "לא ביקרנו": back to wishlist, rating/review/visit time cleared; "בטל" restores them. */
+  async function handleUnvisit() {
+    setAskUnvisit(false);
+    if (!assertOnline()) return;
+    setSaving(true);
+    const refresh = () => {
+      qc.invalidateQueries({ queryKey: ["linked-recs"] });
+      qc.invalidateQueries({ queryKey: ["recs"] });
+      qc.invalidateQueries({ queryKey: ["day-entries"] });
+      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+    };
+    try {
+      const prev = await unvisitRecommendation(recId);
+      refresh();
+      toast.success(`הביקור ב-${recName} בוטל`, {
+        action: {
+          label: "בטל",
+          onClick: async () => {
+            try {
+              await restoreRecommendationVisit(recId, prev);
+            } catch (e) {
+              toast.error(e instanceof Error ? e.message : "שגיאה בביטול");
+              return;
+            }
+            refresh();
+          },
+        },
+      });
+      onClose("unvisited");
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "שגיאה בשמירה");
+    } finally {
+      setSaving(false);
+    }
+  }
 
   async function handleSave() {
     setSaving(true);
@@ -60,6 +101,13 @@ export function RatingSheet({
 
   return (
     <BottomSheet open onOpenChange={(o) => !o && onClose()} title="">
+      <ChoiceDialog
+        open={askUnvisit}
+        title={`לבטל את הביקור ב-${recName}?`}
+        description="ההמלצה תחזור לרשימה, והדירוג והביקורת יימחקו."
+        onCancel={() => setAskUnvisit(false)}
+        choices={[{ label: "לא ביקרנו", primary: true, testId: "unvisit-confirm", onSelect: () => void handleUnvisit() }]}
+      />
       <div className="pt-2 pb-4 space-y-5" dir="rtl">
         <div className="text-center space-y-2">
           <div className="text-[48px] leading-none">✅</div>
@@ -138,10 +186,19 @@ export function RatingSheet({
           </button>
           <button
             type="button"
-            onClick={onClose}
+            onClick={() => onClose()}
             className="w-full h-11 rounded-xl border border-border bg-card text-foreground text-[15px] font-medium"
           >
             דלג
+          </button>
+          <button
+            type="button"
+            disabled={saving}
+            onClick={() => setAskUnvisit(true)}
+            data-unvisit
+            className="w-full min-h-11 rounded-xl text-[14px] text-muted-foreground disabled:opacity-60"
+          >
+            לא ביקרנו
           </button>
         </div>
       </div>

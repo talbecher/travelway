@@ -139,10 +139,10 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
       recName={rating.name}
       initialRating={rating.rating}
       initialReview={rating.review}
-      onClose={() => {
+      onClose={(reason) => {
         const closed = rating;
         setRating(null);
-        if (closed.visit) offerVisitExpense(closed.visit, { name: closed.name, recId: closed.id });
+        if (closed.visit && reason !== "unvisited") offerVisitExpense(closed.visit, { name: closed.name, recId: closed.id });
       }}
     />
   ) : null;

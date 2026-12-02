@@ -25,6 +25,8 @@ import { fmtDistance } from "@/lib/geo";
 import { recTypeIcon } from "@/lib/recommendations";
 import { navigationHref } from "@/lib/stop-navigation";
 import { stopDescription } from "@/lib/stop-description";
+import { linkedRecNameConflict } from "@/lib/stop-rec-link";
+import { StopRecLinkRow, StopRecUnlinkedRow, useChoiceDialog, useUnlinkStopRec } from "@/components/StopRecLink";
 
 // Leaflet touches window on import — keep it out of server route evaluation.
 const DayMap = lazy(() => import("@/components/DayMap"));
@@ -78,6 +80,10 @@ export function StopActionsSheet({
   onClose: () => void;
 }) {
   const { visitStop, ratingSheet } = useStopVisit();
+  const { unlink: unlinkStopRec, relink: relinkStopRec } = useUnlinkStopRec();
+  // The stop this sheet just unlinked (its in-sheet "בטל": a modal sheet blocks the toast).
+  const [unlinkedFrom, setUnlinkedFrom] = useState<{ entryId: string; recId: string; name: string } | null>(null);
+  const { ask: askChoice, dialog: choiceDialog } = useChoiceDialog();
   const [view, setView] = useState<"actions" | "map">("actions");
   const [selectedRecId, setSelectedRecId] = useState<string | null>(null);
   // Keep the last stop while the sheet animates closed.
@@ -85,6 +91,7 @@ export function StopActionsSheet({
   useEffect(() => {
     if (entry) {
       setShown(entry);
+      setUnlinkedFrom((u) => (u && u.entryId === entry.id ? u : null));
       setView("actions");
       setSelectedRecId(null);
     }
@@ -98,6 +105,53 @@ export function StopActionsSheet({
     [recs, shown?.linked_recommendation_id],
   );
   const isNote = shown?.entry_type === "note";
+  const linkConflict = !!shown && !!linkedRec && linkedRecNameConflict(shown, linkedRec);
+
+  /** "נתק המלצה": the open sheet's copy of the stop follows (and its undo). */
+  const follow = (entryId: string) => (linkedId: string | null) =>
+    setShown((prev) => (prev && prev.id === entryId ? { ...prev, linked_recommendation_id: linkedId } : prev));
+  function unlink() {
+    const stop = shown;
+    const recId = stop?.linked_recommendation_id;
+    if (!stop || !recId) return;
+    const name = linkedRec?.name ?? "";
+    void unlinkStopRec(stop.id, recId, follow(stop.id)).then((ok) => {
+      if (ok) setUnlinkedFrom({ entryId: stop.id, recId, name });
+    });
+  }
+  function relink() {
+    const u = unlinkedFrom;
+    if (!u) return;
+    void relinkStopRec(u.entryId, u.recId, follow(u.entryId)).then((ok) => {
+      if (ok) setUnlinkedFrom(null);
+    });
+  }
+
+  /** "היינו כאן": a stop that names another place than its linked recommendation asks first. */
+  function visit(plan: StopVisitPlan<VisitableRec>) {
+    if (!shown) return;
+    const stop = shown;
+    if (plan.kind === "linked" && linkConflict) {
+      askChoice({
+        title: `התחנה מקושרת ל-${plan.rec.name}`,
+        description: `"${stop.title}" נראית כמו מקום אחר. לנתק את ההמלצה לפני סימון הביקור?`,
+        choices: [
+          { label: "נתק המלצה", primary: true, testId: "visit-unlink", onSelect: unlink },
+          {
+            label: plan.visited ? `עריכת הדירוג של ${plan.rec.name}` : `סמן ביקור ב-${plan.rec.name}`,
+            testId: "visit-keep",
+            onSelect: () => {
+              onClose();
+              void visitStop(stop, plan);
+            },
+          },
+        ],
+      });
+      return;
+    }
+    onClose();
+    void visitStop(stop, plan);
+  }
   const description = stopDescription(shown, linkedRec);
   const point = useMemo(
     // The day screen's source (stopPoint over withReadLocations), else the linked rec in the list.
@@ -161,6 +215,12 @@ export function StopActionsSheet({
               <RecDescription key={shown.id} text={description} />
             </div>
           )}
+          {shown.linked_recommendation_id && linkedRec && (
+            <StopRecLinkRow recName={linkedRec.name} conflict={linkConflict} onUnlink={unlink} />
+          )}
+          {!shown.linked_recommendation_id && unlinkedFrom?.entryId === shown.id && (
+            <StopRecUnlinkedRow recName={unlinkedFrom.name} onUndo={relink} />
+          )}
           {navHref && (
             <a
               href={navHref}
@@ -182,10 +242,7 @@ export function StopActionsSheet({
               <button
                 type="button"
                 className={optionClass}
-                onClick={() => {
-                  onClose();
-                  void visitStop(shown, visitPlan);
-                }}
+                onClick={() => visit(visitPlan)}
                 aria-label="ביקרתם · עריכת דירוג"
                 data-stop-visited
               >
@@ -200,10 +257,7 @@ export function StopActionsSheet({
               <button
                 type="button"
                 className={optionClass}
-                onClick={() => {
-                  onClose();
-                  void visitStop(shown, visitPlan);
-                }}
+                onClick={() => visit(visitPlan)}
                 data-stop-visit={visitPlan.kind}
               >
                 <MapPin size={19} className="shrink-0 text-action-visited" aria-hidden="true" />
@@ -340,6 +394,7 @@ export function StopActionsSheet({
       )}
     </BottomSheet>
     {ratingSheet}
+    {choiceDialog}
     </>
   );
 }
