@@ -67,20 +67,28 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
   const openRating = (rec: VisitableRec, visit?: VisitExpenseOffer) =>
     setRating({ id: rec.id, name: rec.name, rating: rec.rating ?? undefined, review: rec.review ?? undefined, visit });
 
-  const markVisited = async (rec: VisitableRec) => {
-    if (rec.status === "visited" || markingRef.current.has(rec.id) || !assertOnline()) return;
-    markingRef.current.add(rec.id);
-    const prev = { status: rec.status, visited_at: rec.visited_at };
+  /**
+   * Shared run: `write` marks (or creates) the visited recommendation and returns it; `undo`
+   * reverses exactly that write. `key` guards double taps while the write is in flight.
+   */
+  const runVisit = async (
+    key: string,
+    write: () => Promise<VisitableRec>,
+    undo: (rec: VisitableRec) => Promise<void>,
+  ) => {
+    if (markingRef.current.has(key) || !assertOnline()) return;
+    markingRef.current.add(key);
     const pending = readPendingNav();
-    const clearedNav = pending?.recId === rec.id ? pending : null;
+    let rec: VisitableRec;
     try {
-      await markRecommendationVisited(rec);
+      rec = await write();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה בשמירה");
       return;
     } finally {
-      markingRef.current.delete(rec.id);
+      markingRef.current.delete(key);
     }
+    const clearedNav = pending?.recId === rec.id ? pending : null;
     if (clearedNav) {
       clearPendingNav();
       onPendingNavChange?.(null);
@@ -92,7 +100,7 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
         label: "בטל",
         onClick: async () => {
           try {
-            await restoreRecommendationStatus(rec.id, prev);
+            await undo(rec);
           } catch (e) {
             toast.error(e instanceof Error ? e.message : "שגיאה בביטול");
             return;
@@ -112,6 +120,19 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
     openRating(rec, visit);
   };
 
+  const markVisited = async (rec: VisitableRec) => {
+    if (rec.status === "visited") return;
+    const prev = { status: rec.status, visited_at: rec.visited_at };
+    await runVisit(
+      rec.id,
+      async () => {
+        await markRecommendationVisited(rec);
+        return rec;
+      },
+      () => restoreRecommendationStatus(rec.id, prev),
+    );
+  };
+
   const ratingSheet = rating ? (
     <RatingSheet
       recId={rating.id}
@@ -126,7 +147,7 @@ export function useMarkVisited(opts?: { onPendingNavChange?: (nav: PendingNav | 
     />
   ) : null;
 
-  return { markVisited, openRating, ratingSheet };
+  return { markVisited, markVisitedWith: runVisit, openRating, ratingSheet };
 }
 
 /**
