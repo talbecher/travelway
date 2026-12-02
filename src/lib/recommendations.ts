@@ -194,3 +194,39 @@ export async function restoreRecommendationStatus(
     .eq("id", recId);
   if (error) throw error;
 }
+
+/** Sets (or clears, with null) a day stop's link to a recommendation. */
+export async function setStopLinkedRecommendation(entryId: string, recId: string | null): Promise<void> {
+  const { error } = await supabase.from("day_entries").update({ linked_recommendation_id: recId }).eq("id", entryId);
+  if (error) throw error;
+}
+
+/** A new recommendation, already visited, from a day stop's fields (stop-visit newRecFromStop). */
+export async function createVisitedRecommendation(
+  draft: {
+    name: string;
+    type: RecType;
+    address: string | null;
+    city: string | null;
+    latitude: number | null;
+    longitude: number | null;
+    google_maps_url: string | null;
+    photo_url: string | null;
+  },
+  tripId: string = getActiveTripId(),
+): Promise<{ id: string; name: string; status: "visited"; visited_at: string; rating: null; review: null }> {
+  const visited_at = new Date().toISOString();
+  const { data, error } = await supabase
+    .from("recommendations")
+    .insert({ trip_id: tripId, ...draft, status: "visited", visited_at })
+    .select("id, name")
+    .single();
+  if (error) throw error;
+  return { id: data.id, name: data.name, status: "visited", visited_at, rating: null, review: null };
+}
+
+/** Undo of createVisitedRecommendation (its day-stop link is cleared first by the caller). */
+export async function deleteRecommendation(recId: string): Promise<void> {
+  const { error } = await supabase.from("recommendations").delete().eq("id", recId);
+  if (error) throw error;
+}

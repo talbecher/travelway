@@ -11,7 +11,16 @@ import { ENTRY_TYPES, getActiveTripId } from "@/lib/constants";
 import { BottomSheet } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { DayDocumentsRow } from "@/components/DayDocuments";
-import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
+import {
+  saveRecommendation,
+  addRecommendationToDay,
+  recTypeIcon,
+  markRecommendationVisited,
+  restoreRecommendationStatus,
+  setStopLinkedRecommendation,
+  createVisitedRecommendation,
+  deleteRecommendation,
+} from "@/lib/recommendations";
 import { insertDayEntry } from "@/lib/day-entry-insert";
 import { renumberUpdates, sortByTimeKeepingFixed } from "@/lib/day-insert-order";
 import {
@@ -44,9 +53,10 @@ import { syncHotelToItinerary } from "@/lib/hotels";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
 import { DaySnapshotsSheet } from "@/components/DaySnapshotsSheet";
-import { RatingSheet } from "@/components/RatingSheet";
-import { MarkVisitedButton, offerVisitExpense } from "@/components/MarkVisited";
-import { newVisitExpenseOffer, type VisitExpenseOffer } from "@/lib/visit-expense-offer";
+import { MarkVisitedButton, useMarkVisited, type VisitableRec } from "@/components/MarkVisited";
+import { stopVisitPlan, type StopVisitPlan } from "@/lib/stop-visit";
+import { ArrivalSheet } from "@/components/ArrivalSheet";
+import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
@@ -179,26 +189,6 @@ function endpointOf(e: EntryRow): DayEndpoint | null {
   return dayEndpoint(e, e.linked_location ?? e.recommendations);
 }
 
-function rome2rioUrl(from: string, to: string): string {
-  const encode = (s: string) => encodeURIComponent(s.trim().replace(/\s+/g, "-"));
-  return `https://www.rome2rio.com/map/${encode(from)}/${encode(to)}`;
-}
-
-function navitimeUrl(
-  a: { lat: number; lng: number },
-  b: { lat: number; lng: number },
-  fromName?: string,
-  toName?: string,
-): string {
-  const params = new URLSearchParams();
-  params.set("start", `${a.lat},${a.lng}`);
-  if (fromName?.trim()) params.set("start_name", fromName.trim());
-  params.set("goal", `${b.lat},${b.lng}`);
-  if (toName?.trim()) params.set("goal_name", toName.trim());
-  return `https://japantravel.navitime.com/en/area/jp/route/result/?${params.toString()}`;
-}
-
-
 function placeName(stop: EntryRow, fallbackCity?: string | null): string {
   return stop.location_name?.trim() || stop.title?.trim() || fallbackCity?.trim() || "";
 }
@@ -235,7 +225,7 @@ function DayDetail() {
       if (linkedRecIds.length === 0) return [];
       const { data, error } = await supabase
         .from("recommendations")
-        .select("id, name, status, rating, review, city, notes, google_rating, google_maps_url, photo_url, latitude, longitude, booking_status")
+        .select("id, name, status, visited_at, rating, review, city, notes, google_rating, google_maps_url, photo_url, latitude, longitude, booking_status")
         .in("id", linkedRecIds);
       if (error) throw error;
       return data ?? [];
@@ -282,13 +272,7 @@ function DayDetail() {
   const discoverVisible = DISCOVER_ENABLED && discoverAllowed;
 
   const [highlightId, setHighlightId] = useState<string | null>(null);
-  const [ratingTarget, setRatingTarget] = useState<{
-    recId: string;
-    recName: string;
-    initialRating?: number;
-    initialReview?: string;
-    visit?: VisitExpenseOffer;
-  } | null>(null);
+  const { markVisited, markVisitedWith, openRating, ratingSheet } = useMarkVisited();
   const tripId = useActiveTripId();
   const baseCurrency = useBaseCurrency();
 
@@ -540,25 +524,63 @@ function DayDetail() {
     return { added, skipped, failed };
   }
 
-  async function handleMarkVisited(entry: EntryRow) {
-    if (!entry.linked_recommendation_id) return;
-    const { error } = await supabase
-      .from("recommendations")
-      .update({ status: "visited" })
-      .eq("id", entry.linked_recommendation_id);
-    if (error) {
-      toast.error(error.message);
+  /**
+   * "היינו כאן" in the stop sheet, by plan (stopVisitPlan): linked → the shared quick visit;
+   * matched → mark that saved recommendation visited and link the stop to it; create → a new
+   * visited recommendation from the stop, linked to it. Each "בטל" reverses exactly its writes.
+   * Already visited → the rating editor.
+   */
+  async function handleStopVisit(entry: EntryRow, plan: StopVisitPlan<VisitableRec>) {
+    if (plan.kind === "none") return;
+    setDetailsFor(null);
+    if (plan.kind !== "create" && plan.visited) {
+      openRating(plan.rec);
       return;
     }
-    qc.invalidateQueries({ queryKey: ["linked-recs"] });
-    qc.invalidateQueries({ queryKey: ["recs", tripId] });
-    qc.invalidateQueries({ queryKey: ["recs"] });
-    setDetailsFor(null);
-    setRatingTarget({
-      recId: entry.linked_recommendation_id,
-      recName: entry.title,
-      visit: newVisitExpenseOffer(),
-    });
+    if (plan.kind === "linked") {
+      await markVisited(plan.rec);
+      return;
+    }
+    if (plan.kind === "matched") {
+      const rec = plan.rec;
+      const prev = { status: rec.status, visited_at: rec.visited_at };
+      await markVisitedWith(
+        `stop:${entry.id}`,
+        async () => {
+          await markRecommendationVisited(rec);
+          try {
+            await setStopLinkedRecommendation(entry.id, rec.id);
+          } catch (e) {
+            await restoreRecommendationStatus(rec.id, prev).catch(() => {});
+            throw e;
+          }
+          return { ...rec, status: "visited" };
+        },
+        async () => {
+          await setStopLinkedRecommendation(entry.id, null);
+          await restoreRecommendationStatus(rec.id, prev);
+        },
+      );
+      return;
+    }
+    const draft = plan.draft;
+    await markVisitedWith(
+      `stop:${entry.id}`,
+      async () => {
+        const rec = await createVisitedRecommendation(draft, tripId);
+        try {
+          await setStopLinkedRecommendation(entry.id, rec.id);
+        } catch (e) {
+          await deleteRecommendation(rec.id).catch(() => {});
+          throw e;
+        }
+        return rec;
+      },
+      async (rec) => {
+        await setStopLinkedRecommendation(entry.id, null);
+        await deleteRecommendation(rec.id);
+      },
+    );
   }
 
   const sensors = useSensors(
@@ -645,6 +667,36 @@ function DayDetail() {
         : null,
     [detailsFor, detailsPoint, allRecs],
   );
+  // "היינו כאן" path for the open stop sheet (linked / matched saved rec / create from the stop).
+  const detailsVisitPlan = useMemo<StopVisitPlan<VisitableRec>>(
+    () =>
+      detailsFor
+        ? stopVisitPlan(detailsFor, {
+            linkedRec: detailsFor.linked_recommendation_id
+              ? (recById[detailsFor.linked_recommendation_id] as (VisitableRec & StoredLocation) | undefined)
+              : null,
+            recs: allRecs,
+            recsLoaded: allRecsLoaded,
+            city: cityFromLabel(day?.city_label) || null,
+          })
+        : { kind: "none" },
+    [detailsFor, recById, allRecs, allRecsLoaded, day?.city_label],
+  );
+  // "איך מגיעים לכאן": the located stop the arrival sheet targets (closes the details sheet).
+  const [arrivalForId, setArrivalForId] = useState<string | null>(null);
+  const arrivalStops = useMemo(
+    () => entries.map((e) => ({ id: e.id, title: e.title, time_of_day: e.time_of_day, point: coordsOf(e) })),
+    [entries],
+  );
+  const arrivalTarget = useMemo(() => {
+    const e = arrivalForId ? entries.find((x) => x.id === arrivalForId) : null;
+    const point = e ? coordsOf(e) : null;
+    return e && point ? { id: e.id, title: e.title, point } : null;
+  }, [arrivalForId, entries]);
+  const arrivalHotel = useMemo(() => {
+    const point = nightHotel ? resolveDayLocation(nightHotel) : null;
+    return nightHotel && point ? { id: nightHotel.id, name: nightHotel.hotel_name?.trim() || "המלון", point } : null;
+  }, [nightHotel]);
   const selectedNearby = selectedNearbyId
     ? nearbyResult?.items.find((i) => i.rec.id === selectedNearbyId) ?? null
     : null;
@@ -653,6 +705,7 @@ function DayDetail() {
     setSelectedNearbyId(null);
     setJustAddedRecIds(new Set());
     setMapStopId(null);
+    setArrivalForId(null);
   }, [dayId]);
   useEffect(() => { if (!showNearby) setSelectedNearbyId(null); }, [showNearby]);
 
@@ -1670,7 +1723,9 @@ function DayDetail() {
             }}
             onClose={() => setDetailsFor(null)}
             recById={recById}
-            onMarkVisited={handleMarkVisited}
+            visitPlan={detailsVisitPlan}
+            onVisit={(plan) => void handleStopVisit(detailsFor, plan)}
+            onArrival={() => { setArrivalForId(detailsFor.id); setDetailsFor(null); }}
             nearby={detailsNearby && allRecsLoaded ? detailsNearby : null}
             nearbyInDay={dayLinkedRecIds}
             addingNearby={addNearby.isPending}
@@ -1692,6 +1747,22 @@ function DayDetail() {
             // Back to the stop's details sheet (fresh row, so its nearby list reflects additions).
             const back = entries.find((x) => x.id === mapStop.id) ?? null;
             setMapStopId(null);
+            setDetailsFor(back);
+          }}
+        />
+      )}
+
+      {arrivalTarget && (
+        <ArrivalSheet
+          key={arrivalTarget.id}
+          target={arrivalTarget}
+          stops={arrivalStops}
+          hotel={arrivalHotel}
+          isJapan={isJapan}
+          onClose={() => {
+            // Back to the stop's details sheet, like "מפה והמלצות סביב".
+            const back = entries.find((x) => x.id === arrivalTarget.id) ?? null;
+            setArrivalForId(null);
             setDetailsFor(back);
           }}
         />
@@ -1820,18 +1891,7 @@ function DayDetail() {
 
       <DayShareSheet open={shareOpen} onOpenChange={setShareOpen} day={day} entries={entries} />
 
-      {ratingTarget && (
-        <RatingSheet
-          recId={ratingTarget.recId}
-          recName={ratingTarget.recName}
-          initialRating={ratingTarget.initialRating}
-          initialReview={ratingTarget.initialReview}
-          onClose={() => {
-            setRatingTarget(null);
-            if (ratingTarget.visit) offerVisitExpense(ratingTarget.visit, { name: ratingTarget.recName, recId: ratingTarget.recId });
-          }}
-        />
-      )}
+      {ratingSheet}
 
 
 
@@ -2232,7 +2292,7 @@ function SortableEntry({
 
 
 function EntryDetails({
-  entry, dayId, onEdit, onUpdateLocation, onMove, onDelete, onClose, recById, onMarkVisited,
+  entry, dayId, onEdit, onUpdateLocation, onMove, onDelete, onClose, recById, visitPlan, onVisit, onArrival,
   nearby, nearbyInDay, addingNearby, onAddNearby, onShowOnMap,
 }: {
   entry: EntryRow;
@@ -2243,7 +2303,11 @@ function EntryDetails({
   onDelete: () => void;
   onClose: () => void;
   recById?: Record<string, { status: string; rating: number | null; city: string | null; notes: string | null; google_rating: number | null; google_maps_url: string | null; photo_url: string | null }>;
-  onMarkVisited?: (entry: EntryRow) => void;
+  /** "היינו כאן" path (stopVisitPlan); kind "none" hides the button. */
+  visitPlan?: StopVisitPlan<VisitableRec>;
+  onVisit?: (plan: StopVisitPlan<VisitableRec>) => void;
+  /** "איך מגיעים לכאן": shown only when the stop resolves to a point. */
+  onArrival?: () => void;
   /** Saved recommendations near this stop; null hides the section (note, no location, still loading). */
   nearby?: NearbyRec<Tables<"recommendations">>[] | null;
   nearbyInDay?: Set<string>;
@@ -2442,21 +2506,24 @@ function EntryDetails({
 
       {/* Actions */}
       <div className="pt-2 border-t border-border grid grid-cols-2 gap-2">
-        {entry.linked_recommendation_id && onMarkVisited && (
-          isVisited ? (
+        {visitPlan && visitPlan.kind !== "none" && onVisit && (
+          visitPlan.visited ? (
             <button
               type="button"
-              onClick={() => onMarkVisited(entry)}
+              onClick={() => onVisit(visitPlan)}
+              aria-label="ביקרתם · עריכת דירוג"
+              data-stop-visited
               className="col-span-2 h-12 rounded-xl bg-[color:var(--accent)]/15 text-[color:var(--accent)] font-medium text-[15px] flex items-center justify-center gap-2 mb-1"
             >
-              ✅ ביקרנו
-              {typeof linkedRec?.rating === "number" && ` · ★${linkedRec.rating}`}
-              · עריכת דירוג
+              ביקרתם ✓
+              {typeof visitPlan.rec.rating === "number" && ` · ★${visitPlan.rec.rating}`}
+              <span className="text-[13px] font-normal opacity-80">· עריכת דירוג</span>
             </button>
           ) : (
             <button
               type="button"
-              onClick={() => onMarkVisited(entry)}
+              onClick={() => onVisit(visitPlan)}
+              data-stop-visit={visitPlan.kind}
               className="col-span-2 h-12 rounded-xl bg-[color:var(--accent)] text-white font-semibold text-[15px] flex items-center justify-center gap-2 mb-1"
             >
               📍 היינו כאן!
@@ -2483,6 +2550,16 @@ function EntryDetails({
           >
             <Navigation size={15} /> נווט ליעד
           </a>
+        )}
+        {hasCoords && onArrival && (
+          <button
+            type="button"
+            onClick={onArrival}
+            data-arrival-open
+            className="col-span-2 h-11 rounded-lg border border-[color:var(--accent)]/40 bg-background text-[color:var(--accent)] font-medium flex items-center justify-center gap-2 text-sm min-h-0"
+          >
+            <Footprints size={15} /> איך מגיעים לכאן
+          </button>
         )}
         <button
           onClick={onEdit}
