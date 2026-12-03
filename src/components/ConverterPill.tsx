@@ -1,11 +1,12 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ArrowLeftRight } from "lucide-react";
-import { useSettings } from "@/hooks/use-trip";
+import { useSettings, useTrip } from "@/hooks/use-trip";
 import { useBaseCurrency, useTargetCurrency } from "@/lib/currency";
 import { getRates, convert, staleRateLabel } from "@/lib/fx";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { BottomSheet } from "./BottomSheet";
+import { initialConverterPair } from "@/lib/converter-pair";
 
 const CURRENCIES = ["ILS", "JPY", "USD", "EUR"] as const;
 
@@ -33,12 +34,37 @@ function Converter() {
   const manual = Number(settings?.manual_exchange_rate ?? 0);
   const base = useBaseCurrency();
   const target = useTargetCurrency();
+  const { data: trip } = useTrip();
   const [rates, setRates] = useState<Awaited<ReturnType<typeof getRates>>>(null);
   const [loading, setLoading] = useState(true);
-  const [from, setFrom] = useState("ILS");
-  const [to, setTo] = useState("JPY");
+  // Remounted on every opening (BottomSheet drops its content when closed), so a swap made
+  // here lasts only for this opening.
+  const opening = initialConverterPair(trip?.currency_code, base);
+  const [from, setFrom] = useState(opening?.from ?? "ILS");
+  const [to, setTo] = useState(opening?.to ?? "JPY");
   const [amount, setAmount] = useState("100");
   const [useManual, setUseManual] = useState(false);
+  // Trip/settings may arrive after the sheet opened: follow the opening pair until the user
+  // changes the pair themselves.
+  const pairTouched = useRef(false);
+  useEffect(() => {
+    if (pairTouched.current || !opening) return;
+    setFrom(opening.from);
+    setTo(opening.to);
+  }, [opening?.from, opening?.to]); // eslint-disable-line react-hooks/exhaustive-deps
+  const amountRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    // autoFocus focuses inside the opening tap (mobile keyboards need that); this fallback
+    // covers the dialog's own focus handling, and selects the amount so typing replaces it.
+    const t = setTimeout(() => {
+      const el = amountRef.current;
+      if (!el) return;
+      if (document.activeElement !== el) el.focus({ preventScroll: true });
+      try { el.select(); } catch { /* some engines refuse select() on number inputs */ }
+    }, 50);
+    return () => clearTimeout(t);
+  }, []);
+  const currencyOptions = Array.from(new Set<string>([...CURRENCIES, from, to, base, target]));
 
   useEffect(() => {
     getRates().then((r) => { setRates(r); setLoading(false); });
@@ -47,32 +73,37 @@ function Converter() {
   const n = Number(amount) || 0;
   const result = convert(n, from, to, rates, useManual && manual > 0 ? manual : null);
 
-  async function setPair(f: string, t: string) { setFrom(f); setTo(t); }
+  function setPair(f: string, t: string) { pairTouched.current = true; setFrom(f); setTo(t); }
 
   return (
     <div className="space-y-4 pt-2 pb-[env(safe-area-inset-bottom)]">
       <div className="grid grid-cols-[1fr_auto_1fr] gap-2 items-center">
-        <select value={from} onChange={(e) => setFrom(e.target.value)}
+        <select value={from} onChange={(e) => { pairTouched.current = true; setFrom(e.target.value); }}
+          aria-label="ממטבע"
           className="rounded-lg bg-background border border-input px-3">
-          {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+          {currencyOptions.map((c) => <option key={c}>{c}</option>)}
         </select>
         <button
           type="button"
-          onClick={() => { const t = from; setFrom(to); setTo(t); }}
+          onClick={() => { pairTouched.current = true; const t = from; setFrom(to); setTo(t); }}
           className="h-11 w-11 rounded-full border border-border flex items-center justify-center min-h-0"
           aria-label="החלף"
         >
           <ArrowLeftRight size={16} />
         </button>
-        <select value={to} onChange={(e) => setTo(e.target.value)}
+        <select value={to} onChange={(e) => { pairTouched.current = true; setTo(e.target.value); }}
+          aria-label="למטבע"
           className="rounded-lg bg-background border border-input px-3">
-          {CURRENCIES.map((c) => <option key={c}>{c}</option>)}
+          {currencyOptions.map((c) => <option key={c}>{c}</option>)}
         </select>
       </div>
 
       <input
+        ref={amountRef}
+        autoFocus
         type="number"
         inputMode="decimal"
+        aria-label="סכום להמרה"
         value={amount}
         onChange={(e) => setAmount(e.target.value)}
         className="w-full rounded-lg bg-background border border-input px-3 text-xl"

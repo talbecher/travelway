@@ -31,6 +31,8 @@ import { assertOnline } from "@/hooks/use-online";
 import { Button } from "@/components/ui/button";
 import { PlacesSearch, type SelectedPlace } from "./PlacesSearch";
 import { useRecs } from "@/hooks/use-trip";
+import { NearbyExpenseChips, type NearbyPick } from "./NearbyExpenseChips";
+import { categoryAfterPick, coordsMapsUrl, recTypeToExpenseCategory } from "@/lib/nearby-expense";
 
 const GOOGLE_PROVIDER = "google";
 
@@ -134,7 +136,42 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
     !linkedRecId && !googlePick && q.length >= 2
       ? recs.filter((r) => r.name.toLowerCase().includes(q)).slice(0, 5)
       : [];
-  const clearSelection = () => { setLinkedRecId(null); setGooglePick(null); };
+  // "לידך עכשיו": chip highlight, and whether the user picked a category themselves.
+  const [nearbyKey, setNearbyKey] = useState<string | null>(null);
+  const [categoryChosen, setCategoryChosen] = useState(false);
+  const clearSelection = () => { setLinkedRecId(null); setGooglePick(null); setNearbyKey(null); };
+  const pickNearby = (pick: NearbyPick) => {
+    setShowGoogle(false);
+    if (pick.kind === "here") {
+      clearSelection();
+      setLocationName("מיקום נוכחי");
+      setMapsUrl(coordsMapsUrl(pick.point));
+    } else if (pick.kind === "saved") {
+      setLocationName(pick.name);
+      setMapsUrl(pick.mapsUrl);
+      setGooglePick(null);
+      setLinkedRecId(pick.recId);
+      setCategory((c) => categoryAfterPick<Category>(c, categoryChosen, recTypeToExpenseCategory(pick.recType)));
+    } else {
+      setLocationName(pick.name);
+      setMapsUrl(pick.mapsUrl);
+      setLinkedRecId(null);
+      setGooglePick({
+        name: pick.name,
+        address: pick.shortAddress ?? "",
+        latitude: pick.point.lat,
+        longitude: pick.point.lng,
+        google_maps_url: pick.mapsUrl,
+        photo_url: null,
+        city: null,
+        rating: null,
+        userRatingCount: null,
+        placeId: pick.placeId,
+      });
+      setCategory((c) => categoryAfterPick<Category>(c, categoryChosen, pick.category));
+    }
+    setNearbyKey(pick.key);
+  };
   const [date, setDate] = useState(todayLocal());
 
   const recType = categoryToRecType(category);
@@ -270,7 +307,7 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
           <span className={rowLabel}>קטגוריה</span>
           <span className="mt-1 flex min-w-0 items-center gap-2">
             <Utensils className="size-5 shrink-0 text-primary" aria-hidden="true" />
-            <select value={category} onChange={(e) => setCategory(e.target.value as Category)}
+            <select value={category} onChange={(e) => { setCategory(e.target.value as Category); setCategoryChosen(true); }}
               className="h-11 min-w-0 w-full border-0 bg-transparent px-0 font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">
               {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
                 <option key={k} value={k}>{v}</option>
@@ -304,6 +341,8 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
               placeholder="לא חובה" className={`mt-1 ${rowInput} min-h-11`} />
           </span>
         </label>
+        {/* Hidden when the form opened with a place already filled in ("היינו כאן"). */}
+        {!prefill && <NearbyExpenseChips recs={recs} selectedKey={nearbyKey} onPick={pickNearby} />}
         {(recMatches.length > 0 || linkedRecId || !googlePick) && (
           <div className="space-y-1.5 px-3 py-2">
             {linkedRecId ? (
@@ -320,6 +359,7 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
                           setGooglePick(null);
                           setLinkedRecId(r.id);
                           setShowGoogle(false);
+                          setNearbyKey(null);
                         }}
                         className="min-h-9 max-w-full truncate rounded-full border border-border bg-background px-3 text-xs">
                         {r.name}
@@ -337,6 +377,7 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
                         setLinkedRecId(null);
                         setGooglePick({ ...p, placeId: p.placeId });
                         setShowGoogle(false);
+                        setNearbyKey(null);
                       }} />
                   </div>
                 ) : (
@@ -360,7 +401,7 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
             </span>
           </label>
           {mapsUrl.trim() && (
-            parseLatLngFromMapsUrl(mapsUrl)
+            parseLatLngFromMapsUrl(mapsUrl) || googlePick
               ? <div className="mr-8 mt-1 break-words text-xs text-success">מיקום זוהה</div>
               : <div className="mr-8 mt-1 break-words text-xs text-primary">לא זוהה מיקום — לא יופיע במפה</div>
           )}

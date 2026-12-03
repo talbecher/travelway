@@ -1,5 +1,6 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { fetchNearbyPlaces, parseNearbyInput, type NearbySearchResponse } from "./nearby-places.server";
 
 export type PlaceResult = {
   id: string;
@@ -255,6 +256,14 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
       return { place: null, error: "network_error" };
     }
   });
+
+/** Quick expense "לידך עכשיו": one Nearby Search (New) call, 300 m, ≤10 places by distance. */
+export const searchNearbyPlaces = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
+  .inputValidator((input: { lat: number; lng: number }) => parseNearbyInput(input))
+  .handler(async ({ data }): Promise<NearbySearchResponse> =>
+    fetchNearbyPlaces(process.env.GOOGLE_PLACES_KEY, data),
+  );
 
 export const getPlacePhotoUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
