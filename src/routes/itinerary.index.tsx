@@ -1,8 +1,9 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useElementScrollRestoration, useNavigate, useRouter } from "@tanstack/react-router";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Pencil, Trash2, Check, X, MoreHorizontal, Sparkles, Download, Search } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useDays, useTrip } from "@/hooks/use-trip";
+import { useDays, useTrip, useTripIsActive } from "@/hooks/use-trip";
+import { isReloadedEntry } from "@/lib/document-entry";
 import { hebDate, hebWeekday } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
 import { useActiveTripId } from "@/hooks/use-active-trip";
@@ -270,6 +271,34 @@ function Itinerary() {
     }
     return () => observer.disconnect();
   }, [grouped]);
+
+  // During the trip, a fresh visit opens on today's card. When scrollRestoration has a saved
+  // position for this history entry (back from a day, forward, reload) it wins: the entry is
+  // read on the first render only, before this visit records anything of its own.
+  const tripActive = useTripIsActive();
+  const restoreEntry = useElementScrollRestoration({
+    getElement: () => (typeof window === "undefined" ? undefined : window),
+  });
+  const router = useRouter();
+  const restoringRef = useRef(
+    restoreEntry != null &&
+      !isReloadedEntry(router.latestLocation.state.__TSR_key),
+  );
+  const autoScrolledRef = useRef(false);
+  const daysReady = !isLoading && !!activeVersion && days.length > 0;
+  useEffect(() => {
+    if (autoScrolledRef.current || restoringRef.current || !tripActive || !daysReady) return;
+    let raf2 = 0;
+    // Two frames: after the router's own scroll-to-top for this navigation.
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        autoScrolledRef.current = true;
+        const el = document.querySelector<HTMLElement>('.itinerary-overview .overview-day[data-today="true"]');
+        el?.scrollIntoView({ behavior: "auto", block: "center" });
+      });
+    });
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+  }, [tripActive, daysReady]);
 
   function scrollToCity(key: string) {
     const el = sectionRefs.current[key];
