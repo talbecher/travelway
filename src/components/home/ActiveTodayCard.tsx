@@ -4,6 +4,7 @@ import { CalendarDays, ChevronDown, ChevronLeft, Clock, MapPin, Navigation, Rout
 import { canNavigate, navigationHref } from "@/lib/stop-navigation";
 import type { StoredLocation } from "@/lib/day-location";
 import { stopNavTarget } from "@/lib/home-stop-location";
+import { hhmmOf, remainingStopsLabel, todayCardPlan } from "@/lib/today-stops";
 
 export type ActiveTodayEntry = {
   id: string;
@@ -12,6 +13,7 @@ export type ActiveTodayEntry = {
   title: string;
   location_name?: string | null;
   time_of_day: string | null;
+  display_order?: number | null;
   photo_url?: string | null;
   latitude?: number | string | null;
   longitude?: number | string | null;
@@ -162,17 +164,15 @@ export function ActiveTodayCard({
     return () => window.clearInterval(timer);
   }, []);
 
-  const indexedEntries = useMemo(() => entries.map((entry, originalIndex) => ({ entry, originalIndex })), [entries]);
-  const timed = useMemo(
-    () => indexedEntries.filter((item) => item.entry.time_of_day).sort((a, b) => (a.entry.time_of_day ?? "").localeCompare(b.entry.time_of_day ?? "")),
-    [indexedEntries],
-  );
-  const currentTime = `${String(clock.getHours()).padStart(2, "0")}:${String(clock.getMinutes()).padStart(2, "0")}`;
-  const reached = [...timed].reverse().find((item) => (item.entry.time_of_day ?? "").slice(0, 5) <= currentTime) ?? null;
-  const next = timed.find((item) => (item.entry.time_of_day ?? "").slice(0, 5) > currentTime) ?? null;
-  const navigationTarget = timed.length > 0
-    ? next?.entry ?? reached?.entry ?? null
-    : indexedEntries.find((item) => canNavigate(navTarget(item.entry)))?.entry ?? null;
+  const currentTime = hhmmOf(clock);
+  // One computation (today-stops) decides the shown rows, the emphasized next stop and the "ועוד" count.
+  const plan = useMemo(() => todayCardPlan(entries, currentTime), [entries, currentTime]);
+  const reachedEntry = plan.reached != null ? plan.ordered[plan.reached] : null;
+  const nextEntry = plan.next != null ? plan.ordered[plan.next] : null;
+  const hasTimes = plan.reached != null || plan.next != null;
+  const navigationTarget = hasTimes
+    ? nextEntry ?? reachedEntry
+    : plan.ordered.find((entry) => canNavigate(navTarget(entry))) ?? null;
 
   if (entries.length === 0) {
     return (
@@ -188,15 +188,8 @@ export function ActiveTodayCard({
     );
   }
 
-  const hasTimes = timed.length > 0;
-  const displayed: DisplayEntry[] = hasTimes
-    ? [
-        ...(reached ? [{ ...reached, label: next ? "האחרונה ששעתה הגיעה" : "הפעילות האחרונה בתכנון" }] : []),
-        ...(next ? [{ ...next, label: reached ? "הפעילות הבאה" : "מתחילים ב…" }] : []),
-      ]
-    : indexedEntries.slice(0, 3);
-  const displayedIds = new Set(displayed.map((item) => item.entry.id));
-  const remainingCount = entries.filter((entry) => !displayedIds.has(entry.id)).length;
+  const displayed: DisplayEntry[] = plan.rows.map((row) => ({ entry: row.entry, originalIndex: row.position, label: row.label }));
+  const remainingLabel = remainingStopsLabel(plan.remainingAfter);
 
   return (
     <CardShell>
@@ -205,12 +198,12 @@ export function ActiveTodayCard({
           const following = displayed[index + 1];
           return (
             <div key={item.entry.id}>
-              <EntryRow item={item} emphasized={item.entry.id === next?.entry.id} onTap={onStopTap} />
+              <EntryRow item={item} emphasized={item.entry.id === nextEntry?.id} onTap={onStopTap} />
               {following && <SequenceConnector directional={following.originalIndex === item.originalIndex + 1} />}
             </div>
           );
         })}
-        {remainingCount > 0 && <p className="mr-9 mt-1 text-[11px] text-muted-foreground">{remainingCount === 1 ? "ועוד תחנה אחת בהמשך היום" : `ועוד ${remainingCount} תחנות בהמשך היום`}</p>}
+        {remainingLabel && <p className="mr-9 mt-1 text-[11px] text-muted-foreground">{remainingLabel}</p>}
       </div>
       <Link to="/itinerary/$dayId" params={{ dayId }} className="flex min-h-11 w-full items-center justify-center rounded-lg bg-[color:var(--accent)] px-4 font-semibold text-[color:var(--accent-foreground)]">פתחו את היום</Link>
       {navigationTarget && <a href={navigationHref(navTarget(navigationTarget))} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-1.5 text-[13px] font-medium text-[color:var(--accent)]"><Navigation size={15} /> ניווט אל {navigationTarget.title}</a>}

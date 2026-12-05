@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, useElementScrollRestoration, useNavigate, useRouter } from "@tanstack/react-router";
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { ChevronRight, ExternalLink, Pencil, Trash2, Plus, Check, X, Map as MapIcon, MapPin, Link2, GripVertical, Footprints, Bus, TrainFront, Navigation } from "lucide-react";
@@ -57,6 +57,9 @@ import { ArrivalSheet } from "@/components/ArrivalSheet";
 import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
+import { useTodayKey } from "@/hooks/use-today-key";
+import { isReloadedEntry } from "@/lib/document-entry";
+import { hhmmOf, todayCurrentStopId } from "@/lib/today-stops";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
 import { DayShareSheet } from "@/components/itinerary/DayShareSheet";
 import { DiscoverSheet, useDiscoverAccess, type AddToDayResult } from "@/components/discover/DiscoverSheet";
@@ -789,6 +792,60 @@ function DayDetail() {
     setSelectedSegment((cur) => (cur && (!ids.has(cur.fromId) || !ids.has(cur.toId)) ? null : cur));
     setSegmentSheet((cur) => (cur && (!ids.has(cur.fromId) || !ids.has(cur.toId)) ? null : cur));
   }, [entries]);
+
+  // Today's day: the current stop (same "reached" rule as the home card) is marked in the list,
+  // and a fresh visit / reload opens the list on it. A history entry with a saved position (back,
+  // forward) keeps that position; the decision is taken once per entry, on its first render.
+  const todayKey = useTodayKey();
+  const isTripToday = !!day?.date && day.date === todayKey;
+  const [nowHHMM, setNowHHMM] = useState(() => hhmmOf(new Date()));
+  useEffect(() => {
+    if (!isTripToday) return;
+    setNowHHMM(hhmmOf(new Date()));
+    const timer = window.setInterval(() => setNowHHMM(hhmmOf(new Date())), 60_000);
+    return () => window.clearInterval(timer);
+  }, [isTripToday]);
+  const currentStopId = useMemo(
+    () => (isTripToday ? todayCurrentStopId(entries, nowHHMM) : null),
+    [isTripToday, entries, nowHHMM],
+  );
+  const router = useRouter();
+  const entryKey = router.latestLocation.state.__TSR_key ?? router.latestLocation.href;
+  const windowRestore = useElementScrollRestoration({
+    getElement: () => (typeof window === "undefined" ? undefined : window),
+  });
+  const paneRestore = useElementScrollRestoration({ id: "day-list-pane" });
+  const nowScrollRef = useRef<{ key: string; done: boolean } | null>(null);
+  if (nowScrollRef.current?.key !== entryKey) {
+    nowScrollRef.current = {
+      key: entryKey,
+      done: (windowRestore != null || paneRestore != null) && !isReloadedEntry(entryKey),
+    };
+  }
+  useEffect(() => {
+    const state = nowScrollRef.current;
+    if (!state || state.done || !day || isLoading) return;
+    // Decided once: not today, map / sort mode, or before the first stop → leave the list as is.
+    if (!isTripToday || view !== "list" || sortMode || !currentStopId) {
+      state.done = true;
+      return;
+    }
+    let raf2 = 0;
+    // Two frames: after the router's own restore / scroll-to-top for this navigation.
+    const raf1 = requestAnimationFrame(() => {
+      raf2 = requestAnimationFrame(() => {
+        const pane = listRef.current;
+        const card = cardRefs.current[currentStopId];
+        if (!pane || !card || nowScrollRef.current !== state) return;
+        state.done = true;
+        const group = (card.closest(".day-stop-group") as HTMLElement | null) ?? card;
+        const top = pane.scrollTop + group.getBoundingClientRect().top - pane.getBoundingClientRect().top;
+        // Near the top of the list pane (itself in the screen's upper third), so the next stop shows below.
+        pane.scrollTo({ top: Math.max(0, Math.round(top - 8)), behavior: "auto" });
+      });
+    });
+    return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
+  }, [entryKey, day, isLoading, isTripToday, view, sortMode, currentStopId]);
 
   const scrollToCard = useCallback((id: string) => {
     setHighlightId(id);
@@ -1527,7 +1584,7 @@ function DayDetail() {
           )}
 
           {/* List pane */}
-          <div ref={listRef} className="day-list-pane flex-1 overflow-y-auto px-4 pt-2 pb-6 relative">
+          <div ref={listRef} data-scroll-restoration-id="day-list-pane" className="day-list-pane flex-1 overflow-y-auto px-4 pt-2 pb-6 relative">
 
             <DndContext sensors={sensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
               <SortableContext items={entries.map((e) => e.id)} strategy={verticalListSortingStrategy}>
@@ -1580,6 +1637,7 @@ function DayDetail() {
                           sequenceNumber={idx + 1}
                           pinIndex={stopIndexById[e.id] ?? null}
                           highlighted={highlightId === e.id}
+                          isCurrent={currentStopId === e.id}
                           sortMode={sortMode}
                           setRef={(el) => { cardRefs.current[e.id] = el; }}
                           onOpenDetails={() => setDetailsFor(e)}
@@ -2181,7 +2239,7 @@ function SegmentOptions({
 
 
 function SortableEntry({
-  entry, pinIndex, sequenceNumber, highlighted, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
+  entry, pinIndex, sequenceNumber, highlighted, isCurrent, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
 }: {
   entry: EntryRow;
   isLast?: boolean;
@@ -2189,6 +2247,8 @@ function SortableEntry({
   pinIndex: number | null;
   sequenceNumber: number;
   highlighted: boolean;
+  /** Today's current stop (the latest one whose time came): a thin accent bar. */
+  isCurrent?: boolean;
   setRef: (el: HTMLDivElement | null) => void;
   onOpenDetails: () => void;
   onEdit: () => void;
@@ -2255,7 +2315,15 @@ function SortableEntry({
         transition={{ duration: 0.35 }}
         className="day-stop-card relative flex-1 min-w-0 bg-card rounded-2xl cursor-pointer p-2.5"
         style={{ border: "1px solid var(--border)" }}
+        data-current={isCurrent ? "true" : undefined}
+        aria-current={isCurrent ? "time" : undefined}
       >
+        {isCurrent && (
+          <span
+            className="day-stop-now absolute right-0 top-2.5 bottom-2.5 w-[3px] rounded-l-full bg-[color:var(--accent)]"
+            aria-hidden
+          />
+        )}
         <div className="flex items-center gap-2.5">
           {/* Drag handle — only in sort mode */}
           {sortMode && (
