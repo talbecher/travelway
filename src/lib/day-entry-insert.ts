@@ -4,6 +4,7 @@ import {
   compareDayEntryOrder,
   planDayInsert,
   planDayInsertAfter,
+  planResortByTime,
   type DayOrderEntry,
   type InsertPlan,
 } from "@/lib/day-insert-order";
@@ -57,9 +58,31 @@ async function applyPlanAndInsert(
  */
 export async function insertDayEntry(
   row: Omit<TablesInsert<"day_entries">, "display_order">,
-): Promise<void> {
+): Promise<string> {
   const existing = await readDayOrder(row.day_id);
-  await applyPlanAndInsert(row, planDayInsert(existing, { time_of_day: row.time_of_day ?? null }));
+  return applyPlanAndInsert(row, planDayInsert(existing, { time_of_day: row.time_of_day ?? null }));
+}
+
+export type ResortResult = { changed: boolean; moved: string[] };
+
+/**
+ * Shared "sort the day by time": reads the day fresh, orders it with sortByTimeKeepingFixed
+ * (timed stops of every type by time, untimed stops keep their slots) and writes display_order
+ * only for rows whose position changed, one row at a time from the end backwards, stopping at
+ * the first error. An already-sorted day causes no writes. Used by the "מיין לפי שעה" button,
+ * after a time edit and after a chat proposal is applied. Manual drag and "sort by distance"
+ * do not call it.
+ */
+export async function resortDayByTime(dayId: string): Promise<ResortResult> {
+  const plan = planResortByTime(await readDayOrder(dayId));
+  for (const u of plan.updates) {
+    const { error } = await supabase
+      .from("day_entries")
+      .update({ display_order: u.display_order })
+      .eq("id", u.id);
+    if (error) throw error;
+  }
+  return { changed: plan.updates.length > 0, moved: plan.moved };
 }
 
 /** The anchor stop is no longer on the day (deleted or moved meanwhile). */

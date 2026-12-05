@@ -12,8 +12,8 @@ import { BottomSheet } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { DayDocumentsRow } from "@/components/DayDocuments";
 import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
-import { insertDayEntry } from "@/lib/day-entry-insert";
-import { renumberUpdates, sortByTimeKeepingFixed } from "@/lib/day-insert-order";
+import { insertDayEntry, resortDayByTime } from "@/lib/day-entry-insert";
+import { sortByTimeKeepingFixed, timeToMinutes } from "@/lib/day-insert-order";
 import {
   dayHotelAnchors,
   dayNearbyRecs,
@@ -409,10 +409,8 @@ function DayDetail() {
   const sortByTime = useMutation({
     mutationFn: async () => {
       assertOnline();
-      for (const u of renumberUpdates(timeSorted)) {
-        const { error } = await supabase.from("day_entries").update({ display_order: u.display_order }).eq("id", u.id);
-        if (error) throw error;
-      }
+      // Same shared path as the automatic resort (time edit, applied proposal).
+      await resortDayByTime(dayId);
     },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
@@ -2345,9 +2343,10 @@ function EntryDetails({
       const v = timeDraft.trim() || null;
       const { error } = await supabase.from("day_entries").update({ time_of_day: v }).eq("id", entry.id);
       if (error) throw error;
+      toast.success("⏰ שעה עודכנה");
+      await resortAfterTimeEdit(dayId, entry.id, entry.time_of_day, v);
       qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
       qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      toast.success("⏰ שעה עודכנה");
       setEditingTime(false);
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה");
@@ -3060,13 +3059,44 @@ type EntryPayload = {
   photo_url?: string | null;
 };
 
+/**
+ * After a stop's time changed: resort the day by time (resortDayByTime) and say so only when
+ * this stop actually moved. The time is already saved, so a failed resort is reported, not thrown.
+ */
+async function resortAfterTimeEdit(
+  dayId: string,
+  entryId: string,
+  before: string | null | undefined,
+  after: string | null | undefined,
+): Promise<void> {
+  if (timeToMinutes(before) === timeToMinutes(after)) return;
+  try {
+    const res = await resortDayByTime(dayId);
+    if (res.moved.includes(entryId)) toast("התחנה הועברה לפי השעה");
+  } catch (e) {
+    toast.error(`השעה נשמרה, אבל המיון לפי שעה נכשל: ${e instanceof Error ? e.message : "שגיאה"}`);
+  }
+}
+
 function useUpsert(dayId: string, existingId?: string) {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (payload: EntryPayload) => {
       if (existingId) {
+        // The stored time before this edit, so only a real time change resorts the day.
+        let before: string | null = null;
+        if ("time_of_day" in payload) {
+          const { data, error: readErr } = await supabase
+            .from("day_entries")
+            .select("time_of_day")
+            .eq("id", existingId)
+            .maybeSingle();
+          if (readErr) throw readErr;
+          before = data?.time_of_day ?? null;
+        }
         const { error } = await supabase.from("day_entries").update(payload).eq("id", existingId);
         if (error) throw error;
+        if ("time_of_day" in payload) await resortAfterTimeEdit(dayId, existingId, before, payload.time_of_day);
       } else {
         // New stops are placed by time; the form's display_order is ignored here.
         const { display_order: _ignored, ...row } = payload;

@@ -142,8 +142,9 @@ export function StopMapSheet({
     busyRef.current = true;
     setBusy(true);
     let entryId: string;
+    let byTime = false;
     try {
-      entryId = await addRecommendationAfterStop(rec, dayId, stop.id, timeCheck.time);
+      ({ entryId, byTime } = await addRecommendationAfterStop(rec, dayId, stop.id, timeCheck.time));
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה בהוספה");
       return;
@@ -153,7 +154,7 @@ export function StopMapSheet({
     }
     setAdded((prev) => new Map(prev).set(rec.id, entryId));
     refreshDay();
-    toast.success(`נוסף אחרי ${stop.title}`, {
+    toast.success(byTime ? `נוסף לפי השעה ${timeCheck.ok ? timeCheck.time ?? "" : ""}`.trim() : `נוסף אחרי ${stop.title}`, {
       action: {
         label: "בטל",
         onClick: async () => {

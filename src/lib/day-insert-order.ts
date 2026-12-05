@@ -157,3 +157,27 @@ export function planDayInsertAfter(
   });
   return { display_order: idx, updates };
 }
+
+export type ResortPlan = {
+  /** Ids in the new order (equal to the current order when nothing moves). */
+  order: string[];
+  /** display_order writes, from the last position to the first; empty when already sorted. */
+  updates: OrderUpdate[];
+  /** Ids whose position in the list changed. */
+  moved: string[];
+};
+
+/**
+ * Plan for "resort the day by time" (sortByTimeKeepingFixed). `entries` must be in display
+ * order. When the order is already right there are no writes at all (gaps or ties in the stored
+ * display_order are left as they are). Otherwise every row whose stored display_order differs
+ * from its new position is renumbered; writes go from the end backwards.
+ */
+export function planResortByTime(entries: readonly DayOrderEntry[]): ResortPlan {
+  const sorted = sortByTimeKeepingFixed(entries);
+  const order = sorted.map((e) => e.id);
+  if (sorted === entries) return { order, updates: [], moved: [] };
+  const moved = sorted.filter((e, i) => entries[i]?.id !== e.id).map((e) => e.id);
+  const updates = renumberUpdates(sorted).sort((a, b) => b.display_order - a.display_order);
+  return { order, updates, moved };
+}
