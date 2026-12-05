@@ -6,6 +6,7 @@ import { AlertTriangle, CheckCircle2, Copy, ExternalLink, MapPinOff, Pencil, Plu
 import { supabase } from "@/integrations/supabase/client";
 import { useAuth } from "@/hooks/use-auth";
 import { formatMoney } from "@/lib/currency";
+import { resortDayByTime } from "@/lib/day-entry-insert";
 
 export const Route = createFileRoute("/item-proposals/$id")({
   head: () => ({
@@ -68,6 +69,23 @@ function MapsLink({ url }: { url: unknown }) {
   );
 }
 
+/** Every day an itinerary proposal touches (add → target day, update → the stop's day). */
+function proposalDayIds(v: View): string[] {
+  return [...new Set(v.ops.map((o) => o.op.day_id).filter((d): d is string => typeof d === "string" && !!d))];
+}
+
+/** Resorts each day by time; the proposal is already applied, so a failure is reported, not thrown. */
+async function resortProposalDays(dayIds: string[]): Promise<void> {
+  for (const dayId of dayIds) {
+    try {
+      await resortDayByTime(dayId);
+    } catch (e) {
+      toast.error(`השינויים נשמרו, אבל המיון לפי שעה נכשל: ${e instanceof Error ? e.message : "שגיאה"}`);
+      return;
+    }
+  }
+}
+
 function Page() {
   const { id } = Route.useParams();
   const { user, loading } = useAuth();
@@ -86,7 +104,7 @@ function Page() {
   if (q.data && q.data.seen_hash !== acceptFor) { setAcceptFor(q.data.seen_hash); if (accept.size) setAccept(new Set()); }
   const [busy, setBusy] = useState(false);
 
-  async function call(fn: "apply_item_proposal" | "reject_item_proposal", args: Record<string, unknown>) {
+  async function call(fn: "apply_item_proposal" | "reject_item_proposal", args: Record<string, unknown>, dayIds: string[] = []) {
     if (busy) return;
     setBusy(true);
     try {
@@ -99,7 +117,12 @@ function Page() {
         stale_view: "ההצעה השתנתה מאז שנטענה. בדקו שוב.", expired: "תוקף ההצעה פג.", token_revoked: "הטוקן שהגיש את ההצעה בוטל או איבד גישה.",
       };
       (["done", "already_applied", "rejected"].includes(st) ? toast.success : toast.error)(msg[st] ?? "הפעולה לא הושלמה");
-      if (st === "done") await qc.invalidateQueries();
+      if (st === "done" || st === "already_applied") {
+        // already_applied covers a retry after a lost response. The SQL apply appends new stops at the end of the day; order every day the proposal
+        // touched by time (client side, see resortDayByTime), then refresh.
+        await resortProposalDays(dayIds);
+        await qc.invalidateQueries();
+      }
     } catch {
       toast.error("לא התקבלה תשובה. בודק את המצב העדכני…");
     } finally {
@@ -237,7 +260,7 @@ function Page() {
           <div className="mx-auto max-w-xl space-y-1 p-3">
             {unresolvedDups > 0 && blocked === 0 && <p className="text-xs text-muted-foreground">סמנו "הוסף בכל זאת" או בקשו מהצ׳אט להסיר את הכפילויות.</p>}
             <button type="button" disabled={busy || !canApply} className="h-12 w-full rounded-xl bg-primary font-semibold text-primary-foreground disabled:opacity-60"
-              onClick={() => call("apply_item_proposal", { _id: v.id, _seen_hash: v.seen_hash, _accept_duplicates: [...accept] })}>
+              onClick={() => call("apply_item_proposal", { _id: v.id, _seen_hash: v.seen_hash, _accept_duplicates: [...accept] }, isIt ? proposalDayIds(v) : [])}>
               {busy ? "מעדכן…" : "אשר ושמור"}
             </button>
             <button type="button" disabled={busy} className="h-11 w-full text-sm font-medium text-muted-foreground disabled:opacity-60"

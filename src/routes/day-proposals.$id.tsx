@@ -23,6 +23,7 @@ import {
 } from "@/lib/proposal-location-fix";
 import { fmtDistance } from "@/lib/geo";
 import { autocompletePlaces, getPlaceDetails } from "@/lib/places.functions";
+import { resortDayByTime } from "@/lib/day-entry-insert";
 
 export const Route = createFileRoute("/day-proposals/$id")({
   head: () => ({
@@ -70,7 +71,7 @@ function ProposalPage() {
   const [busy, setBusy] = useState(false);
   const [fixOpen, setFixOpen] = useState(false);
 
-  async function call(fn: string, args: Record<string, unknown>) {
+  async function call(fn: string, args: Record<string, unknown>, dayId?: string) {
     if (busy) return;
     setBusy(true);
     try {
@@ -85,6 +86,17 @@ function ProposalPage() {
       };
       const good = st === "done" || st === "already_applied" || st === "rejected" || st === "ok";
       (good ? toast.success : toast.error)(msg[st ?? ""] ?? "הפעולה לא הושלמה");
+      if ((st === "done" || st === "already_applied") && dayId) {
+        // Same rule as everywhere else: timed stops by time, untimed keep their slots. Usually a
+        // no-op (replace_day_entries already orders by time), so it costs one read.
+        try {
+          await resortDayByTime(dayId);
+        } catch (e) {
+          toast.error(`התכנון הוחלף, אבל המיון לפי שעה נכשל: ${e instanceof Error ? e.message : "שגיאה"}`);
+        }
+        await qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+        await qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+      }
     } catch {
       // Outcome may be unknown: re-read the server state instead of retrying.
       toast.error("לא התקבלה תשובה. בודק את המצב העדכני…");
@@ -198,7 +210,7 @@ function ProposalPage() {
           <div className="mx-auto max-w-xl space-y-1 p-3">
             {confirming && <p className="pb-1 text-sm">לפני ההחלפה יישמר גיבוי שאפשר לשחזר דרך ׳גרסאות היום׳.</p>}
             <button type="button" disabled={busy} className="h-12 w-full rounded-xl bg-primary font-semibold text-primary-foreground disabled:opacity-60"
-              onClick={() => (confirming ? call("apply_day_proposal", { _id: v.id, _seen_fingerprint: v.fingerprint }) : setConfirming(true))}>
+              onClick={() => (confirming ? call("apply_day_proposal", { _id: v.id, _seen_fingerprint: v.fingerprint }, v.day_id) : setConfirming(true))}>
               {busy ? "מחליף…" : confirming ? "אשר והחלף את התכנון" : "בדיקת החלפת היום"}
             </button>
             <button type="button" disabled={busy} className="h-11 w-full text-sm font-medium text-muted-foreground disabled:opacity-60"

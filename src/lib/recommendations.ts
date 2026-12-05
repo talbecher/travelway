@@ -152,17 +152,22 @@ export async function addRecommendationToDayNear(
 }
 
 /**
- * Adds a saved recommendation to the day immediately after the stop `afterEntryId`
- * (display_order), optionally with a time (null keeps it untimed so "sort by time" leaves it
- * in place). Returns the new day entry id, for undo.
+ * Adds a saved recommendation from the stop's map:
+ * - without a time → immediately after the stop `afterEntryId` (display_order), untimed so
+ *   "sort by time" leaves it in place;
+ * - with a time → placed by that time like any timed stop (insertDayEntry), so a later timed
+ *   stop between the anchor and that time stays before it.
+ * Returns the new day entry id (for undo) and whether it was placed by time.
  */
 export async function addRecommendationAfterStop(
   rec: RecForDay,
   dayId: string,
   afterEntryId: string,
   time: string | null,
-): Promise<string> {
-  return insertDayEntryAfter(recDayEntryRow(rec, dayId, time), afterEntryId);
+): Promise<{ entryId: string; byTime: boolean }> {
+  const row = recDayEntryRow(rec, dayId, time);
+  if (time) return { entryId: await insertDayEntry(row), byTime: true };
+  return { entryId: await insertDayEntryAfter(row, afterEntryId), byTime: false };
 }
 
 /** Undo for "add after stop": removes only the day entry that was just inserted. */

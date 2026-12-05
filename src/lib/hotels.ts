@@ -1,5 +1,6 @@
 import { supabase } from "@/integrations/supabase/client";
 import { getActiveTripId } from "@/lib/constants";
+import { insertDayEntry } from "@/lib/day-entry-insert";
 
 export type HotelSyncInput = {
   id: string;
@@ -136,59 +137,26 @@ export async function syncHotelToItinerary(
 
   let addedEntries = 0;
 
-  const insertEndOfDay = async (dayId: string, title: string) => {
-    const { count } = await supabase
-      .from("day_entries")
-      .select("id", { count: "exact", head: true })
-      .eq("day_id", dayId);
-    const { error } = await supabase.from("day_entries").insert({
+  // Lodging rows carry a time (20:00 stay, 09:00 morning/leave), so they are placed by that time
+  // like any timed stop (insertDayEntry), not forced to the end or the start of the day.
+  const insertLodging = async (dayId: string, title: string, time: "20:00" | "09:00") => {
+    await insertDayEntry({
       day_id: dayId,
       entry_type: "hotel_checkin",
       title,
       location_name: h.city,
       google_maps_url: h.google_maps_url ?? null,
       icon_emoji: "🏨",
-      time_of_day: "20:00",
-      display_order: count ?? 0,
+      time_of_day: time,
       latitude: lat,
       longitude: lng,
       photo_url: h.photo_url ?? null,
       linked_hotel_id: h.id,
     });
-    if (error) throw error;
     addedEntries++;
   };
-
-  const insertStartOfDay = async (dayId: string, title: string) => {
-    const { data: existing } = await supabase
-      .from("day_entries")
-      .select("id, display_order")
-      .eq("day_id", dayId)
-      .order("display_order", { ascending: false });
-    for (const row of existing ?? []) {
-      const { error } = await supabase
-        .from("day_entries")
-        .update({ display_order: (row.display_order ?? 0) + 1 })
-        .eq("id", row.id);
-      if (error) throw error;
-    }
-    const { error } = await supabase.from("day_entries").insert({
-      day_id: dayId,
-      entry_type: "hotel_checkin",
-      title,
-      location_name: h.city,
-      google_maps_url: h.google_maps_url ?? null,
-      icon_emoji: "🏨",
-      time_of_day: "09:00",
-      display_order: 0,
-      latitude: lat,
-      longitude: lng,
-      photo_url: h.photo_url ?? null,
-      linked_hotel_id: h.id,
-    });
-    if (error) throw error;
-    addedEntries++;
-  };
+  const insertEndOfDay = (dayId: string, title: string) => insertLodging(dayId, title, "20:00");
+  const insertStartOfDay = (dayId: string, title: string) => insertLodging(dayId, title, "09:00");
 
   if (checkinDay) await insertEndOfDay(checkinDay.id, stayTitle);
   for (const d of middleNights) {
