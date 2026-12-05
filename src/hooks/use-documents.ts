@@ -1,6 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
+import { showUndoToast } from "@/components/DataGuard";
+import { deleteWithUndo, updateWithUndo } from "@/lib/undo-write";
 
 export type DocumentType =
   | "flight"
@@ -89,23 +91,25 @@ export function useAddDocument(tripId: string | undefined) {
   });
 }
 
+/**
+ * Edit: only changed fields are written. `undoable` (no file was detached or replaced in this
+ * save, since a file link can't be put back from the client) offers "בטל" with the exact previous
+ * values.
+ */
 export function useUpdateDocument(tripId: string | undefined) {
   const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["documents", tripId] });
   return useMutation({
-    mutationFn: async ({ id, patch }: { id: string; patch: Partial<DocumentInput>; prevIsPaid: boolean }) => {
-      const { data, error } = await supabase
-        .from("documents")
-        .update(patch)
-        .eq("id", id)
-        .select()
-        .single();
-      if (error) throw error;
-      const doc = data as unknown as TripDocument;
-      return { doc };
+    mutationFn: async ({ id, patch }: { id: string; patch: Partial<DocumentInput>; prevIsPaid: boolean; undoable?: boolean }) => {
+      const { data: before, error: readErr } = await supabase.from("documents").select("*").eq("id", id).maybeSingle();
+      if (readErr) throw readErr;
+      if (!before) throw new Error("המסמך כבר לא קיים");
+      return updateWithUndo("documents", id, before, patch);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["documents", tripId] });
-      toast.success("המסמך עודכן");
+    onSuccess: (res, vars) => {
+      refresh();
+      if (res.changed && vars.undoable !== false) showUndoToast("המסמך עודכן", res.undo, { onUndone: refresh });
+      else toast.success("המסמך עודכן");
     },
     onError: (e: unknown) => {
       toast.error(e instanceof Error ? e.message : "שגיאה בעדכון");
@@ -113,16 +117,27 @@ export function useUpdateDocument(tripId: string | undefined) {
   });
 }
 
+/**
+ * Delete: a document without a private file comes back with "בטל" (same id and columns). One
+ * with a private file can't be inserted again from the client (the file path is managed by the
+ * server), so its question says the delete is final.
+ */
 export function useDeleteDocument(tripId: string | undefined) {
   const qc = useQueryClient();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["documents", tripId] });
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("documents").delete().eq("id", id);
-      if (error) throw error;
+    mutationFn: async (doc: Pick<TripDocument, "id" | "file_path">) => {
+      if (doc.file_path) {
+        const { error } = await supabase.from("documents").delete().eq("id", doc.id);
+        if (error) throw error;
+        return null;
+      }
+      return deleteWithUndo("documents", doc.id);
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["documents", tripId] });
-      toast.success("המסמך נמחק");
+    onSuccess: (res) => {
+      refresh();
+      if (res) showUndoToast("המסמך נמחק", res.undo, { onUndone: refresh, undoneMessage: "המסמך שוחזר" });
+      else toast.success("המסמך נמחק");
     },
     onError: (e: unknown) => {
       toast.error(e instanceof Error ? e.message : "שגיאה במחיקה");

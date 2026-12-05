@@ -1,5 +1,8 @@
 import { useState } from "react";
-import { BottomSheet } from "@/components/BottomSheet";
+import { BottomSheet, SheetDirty } from "@/components/BottomSheet";
+import { showUndoToast, useEmptiedGuard } from "@/components/DataGuard";
+import { emptiedFields } from "@/lib/edit-guard";
+import { updateWithUndo } from "@/lib/undo-write";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
@@ -72,17 +75,31 @@ export function RatingSheet({
     }
   }
 
+  const emptied = useEmptiedGuard();
+  const dirty = rating !== initialRating || review !== (initialReview ?? "");
+
   async function handleSave() {
+    if (!assertOnline()) return;
     setSaving(true);
     try {
-      const { error } = await supabase
+      // The stored values right before, for the emptied-review question and the exact "בטל".
+      const { data: before, error: readErr } = await supabase
         .from("recommendations")
-        .update({ rating, review: review.trim() || null })
-        .eq("id", recId);
-      if (error) throw error;
-      qc.invalidateQueries({ queryKey: ["linked-recs"] });
-      qc.invalidateQueries({ queryKey: ["recs"] });
-      toast.success("✅ נשמר!");
+        .select("rating, review")
+        .eq("id", recId)
+        .maybeSingle();
+      if (readErr) throw readErr;
+      // rating undefined = not written (as before).
+      const patch = { rating, review: review.trim() || null };
+      if (!(await emptied.check(emptiedFields(before ?? {}, patch)))) return;
+      const res = await updateWithUndo("recommendations", recId, before ?? {}, patch);
+      const refresh = () => {
+        qc.invalidateQueries({ queryKey: ["linked-recs"] });
+        qc.invalidateQueries({ queryKey: ["recs"] });
+      };
+      refresh();
+      if (res.changed) showUndoToast("✅ נשמר!", res.undo, { onUndone: refresh });
+      else toast.success("✅ נשמר!");
       onClose();
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה בשמירה");
@@ -101,6 +118,8 @@ export function RatingSheet({
 
   return (
     <BottomSheet open onOpenChange={(o) => !o && onClose()} title="">
+      <SheetDirty dirty={dirty} />
+      {emptied.dialog}
       <ChoiceDialog
         open={askUnvisit}
         title={`לבטל את הביקור ב-${recName}?`}

@@ -18,7 +18,9 @@ import {
   type BarcodeType,
   type DocumentInput,
 } from "@/hooks/use-documents";
-import { BottomSheet } from "@/components/BottomSheet";
+import { BottomSheet, SheetDirty } from "@/components/BottomSheet";
+import { deleteConfirmOpts, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { diffPatch, emptiedFields, isDirty } from "@/lib/edit-guard";
 import { Button } from "@/components/ui/button";
 import { DateField } from "@/components/DateField";
 import { CategoryIcon } from "@/components/CategoryIcon";
@@ -96,6 +98,7 @@ function DocumentsPage() {
   const [editing, setEditing] = useState<TripDocument | null>(null);
   const [barcodeDoc, setBarcodeDoc] = useState<TripDocument | null>(null);
   const deleteDoc = useDeleteDocument(tripId);
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
 
   const searching = query.trim().length > 0;
   const filtered = useMemo(() => {
@@ -287,8 +290,14 @@ function DocumentsPage() {
                   setEditing(d);
                   setFormOpen(true);
                 }}
-                onDelete={() => {
-                  if (window.confirm(`למחוק את "${d.title}"?`)) deleteDoc.mutate(d.id);
+                onDelete={async () => {
+                  const ok = await askConfirm(deleteConfirmOpts(
+                    `למחוק את "${d.title}"?`,
+                    d.file_path
+                      ? "המסמך והקובץ המצורף לו יימחקו. אי אפשר לבטל את המחיקה."
+                      : "אפשר לבטל מיד אחרי המחיקה.",
+                  ));
+                  if (ok && assertOnline()) deleteDoc.mutate({ id: d.id, file_path: d.file_path });
                 }}
               />
             </motion.div>
@@ -296,6 +305,7 @@ function DocumentsPage() {
         </div>
       )}
 
+      {confirmDialog}
       <DocumentFormSheet
         open={formOpen}
         onOpenChange={setFormOpen}
@@ -669,6 +679,11 @@ function DocumentFormSheet({
       amount_ils: amount ? Number(amount) : null,
       is_paid: isPaid,
     };
+    if (editing) {
+      // Clearing notes (or the title, which is required anyway) asks first.
+      if (!(await emptied.check(emptiedFields(editing, diffPatch(editing, { title: payload.title, notes: payload.notes }).patch)))) return;
+    }
+    const fileChanged = !!editing?.file_path && (detached || !!fileUrl);
     try {
       // Detach or replace: unlink the previous private file via the secure path (the stored object is kept).
       if (editing?.file_path && (detached || fileUrl)) {
@@ -676,7 +691,7 @@ function DocumentFormSheet({
         if (detErr || (det as { status?: string } | null)?.status !== "ok") throw new Error("ניתוק הקובץ הקודם נכשל");
       }
       if (editing) {
-        await update.mutateAsync({ id: editing.id, patch: payload, prevIsPaid: editing.is_paid });
+        await update.mutateAsync({ id: editing.id, patch: payload, prevIsPaid: editing.is_paid, undoable: !fileChanged });
       } else {
         await add.mutateAsync(payload);
       }
@@ -687,6 +702,16 @@ function DocumentFormSheet({
   }
 
   const busy = add.isPending || update.isPending || uploading;
+  const emptied = useEmptiedGuard();
+  const dirty = open && (detached || !!fileName || isDirty(
+    {
+      type: editing?.type ?? "flight", title: editing?.title ?? "", validDate: editing?.valid_date ?? "",
+      notes: editing?.notes ?? "", barcodeValue: editing?.barcode_value ?? "",
+      externalUrl: editing?.external_url ?? "",
+      amount: editing?.amount_ils != null ? String(editing.amount_ils) : "", isPaid: editing?.is_paid ?? false,
+    },
+    { type, title, validDate, notes, barcodeValue, externalUrl, amount, isPaid },
+  ));
 
   const hasFile = !detached && !!(fileUrl || editing?.file_path);
   const displayName = fileDisplayName(editing, fileName);
@@ -718,6 +743,8 @@ function DocumentFormSheet({
 
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange} title={editing ? "עריכת מסמך" : "מסמך חדש"}>
+      <SheetDirty dirty={dirty} />
+      {emptied.dialog}
       <div className="flex flex-col gap-4 pb-24">
         <div>
           <label className="text-xs text-muted-foreground mb-1.5 block">סוג מסמך</label>

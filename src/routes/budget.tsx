@@ -14,7 +14,10 @@ import {
   NO_RATE_MESSAGE,
 } from "@/lib/currency";
 import { CATEGORY_LABELS } from "@/lib/constants";
-import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
+import { BottomSheet, BottomSheetFooter, useFormDirty } from "@/components/BottomSheet";
+import { deleteConfirmOpts, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { diffPatch, emptiedFields } from "@/lib/edit-guard";
+import { deleteWithUndo, updateWithUndo } from "@/lib/undo-write";
 import { DateField } from "@/components/DateField";
 import { EmptyState } from "@/components/EmptyState";
 import { toast } from "sonner";
@@ -58,13 +61,14 @@ function Budget() {
 
   const budget = Number(trip?.total_budget_ils ?? 0);
 
+  const refreshExpenses = () => qc.invalidateQueries({ queryKey: ["expenses"] });
+  // A deleted expense comes back with "בטל" (same id, every column, its links).
   const del = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("expenses").delete().eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["expenses"] }); toast.success("נמחק"); },
+    mutationFn: (id: string) => deleteWithUndo("expenses", id),
+    onSuccess: ({ undo }) => { refreshExpenses(); showUndoToast("נמחק", undo, { onUndone: refreshExpenses, undoneMessage: "שוחזר" }); },
+    onError: (e: Error) => toast.error(e.message),
   });
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
 
   if (isLoading) return <div className={`${PAGE_HEIGHT} pt-6 animate-pulse space-y-3 overflow-hidden`}>
     <div className="h-52 rounded-2xl bg-card border border-border" />
@@ -118,6 +122,7 @@ function Budget() {
         }
       />
 
+      {confirmDialog}
       <BottomSheet open={settingsOpen} onOpenChange={setSettingsOpen} title="הגדרות תקציב">
         <BudgetSettings onDone={() => setSettingsOpen(false)} />
       </BottomSheet>
@@ -129,9 +134,11 @@ function Budget() {
             expense={editExpense}
             onDone={() => setEditExpense(null)}
             deleting={del.isPending}
-            onDelete={() => {
-              if (!confirm("למחוק הוצאה?")) return;
-              del.mutate(editExpense.id, { onSuccess: () => setEditExpense(null) });
+            onDelete={async () => {
+              const target = editExpense;
+              if (!(await askConfirm(deleteConfirmOpts("למחוק הוצאה?", "אפשר לבטל מיד אחרי המחיקה.")))) return;
+              if (!assertOnline()) return;
+              del.mutate(target.id, { onSuccess: () => setEditExpense(null) });
             }}
           />
         )}
@@ -208,20 +215,36 @@ function EditExpenseForm({ expense, onDone, onDelete, deleting = false }: {
           foreign_currency = fxCurrency;
         }
       }
-      const { error } = await supabase.from("expenses").update({
+      // Only changed fields are written; "בטל" restores exactly their previous values.
+      return updateWithUndo("expenses", expense.id, expense, {
         amount_ils, amount_foreign, foreign_currency,
         category: category as "food" | "attraction" | "transport" | "shopping" | "accommodation" | "other",
         description: description || null,
         location_name: location || null, expense_date: date,
-      }).eq("id", expense.id);
-      if (error) throw error;
+      });
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["expenses"] }); toast.success("נשמר"); onDone(); },
+    onSuccess: (res) => {
+      const refresh = () => qc.invalidateQueries({ queryKey: ["expenses"] });
+      refresh();
+      if (res.changed) showUndoToast("נשמר", res.undo, { onUndone: refresh });
+      else toast.success("נשמר");
+      onDone();
+    },
     onError: (e: Error) => toast.error(e.message),
   });
+  const emptied = useEmptiedGuard();
+  useFormDirty({ amount, currency, category, description, location, date });
 
   return (
-    <form id="edit-expense-form" onSubmit={(e) => { e.preventDefault(); if (!assertOnline()) return; save.mutate(); }} className="min-w-0 max-w-full space-y-3 pt-2 [&_input]:text-base [&_select]:text-base [&_textarea]:text-base">
+    <form id="edit-expense-form" onSubmit={async (e) => {
+      e.preventDefault();
+      if (!assertOnline()) return;
+      // Clearing the description or the place asks first.
+      const next = { description: description || null, location_name: location || null };
+      if (!(await emptied.check(emptiedFields(expense, diffPatch(expense, next).patch)))) return;
+      save.mutate();
+    }} className="min-w-0 max-w-full space-y-3 pt-2 [&_input]:text-base [&_select]:text-base [&_textarea]:text-base">
+      {emptied.dialog}
       <div>
         <label className="text-xs text-muted-foreground">סכום</label>
         <div className="grid min-w-0 grid-cols-[minmax(0,1fr)_auto] gap-2 mt-1">

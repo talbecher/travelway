@@ -3,8 +3,11 @@ import { useMemo, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
 import { Check, Plus, MoreHorizontal, Trash2, Pencil, ChevronDown, Sparkles } from "lucide-react";
 import { toast } from "sonner";
+import { useQueryClient } from "@tanstack/react-query";
 import { assertOnline } from "@/hooks/use-online";
-import { BottomSheet } from "@/components/BottomSheet";
+import { BottomSheet, useFormDirty } from "@/components/BottomSheet";
+import { deleteConfirmOpts, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { emptiedFields } from "@/lib/edit-guard";
 import { Button } from "@/components/ui/button";
 import { DateField } from "@/components/DateField";
 import { ImportChecklistSheet } from "@/components/ImportChecklistSheet";
@@ -248,6 +251,9 @@ function ChecklistPage() {
   const addItem = useAddChecklistItem();
   const updateItem = useUpdateChecklistItem();
   const deleteItem = useDeleteChecklistItem();
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
+  const qcList = useQueryClient();
+  const refreshList = () => qcList.invalidateQueries({ queryKey: ["checklist"] });
 
   const [skippedOnboarding, setSkippedOnboarding] = useState(false);
   const [filter, setFilter] = useState<string>("all");
@@ -507,6 +513,7 @@ function ChecklistPage() {
         )}
       </BottomSheet>
 
+      {confirmDialog}
       {/* Item menu */}
       <BottomSheet open={!!menuItem} onOpenChange={(o) => !o && setMenuItem(null)} title={menuItem?.title}>
         <div className="space-y-2 pb-2">
@@ -520,11 +527,13 @@ function ChecklistPage() {
             <Pencil size={16} /> ערוך משימה
           </button>
           <button
-            onClick={() => {
-              const id = menuItem!.id;
+            onClick={async () => {
+              const item = menuItem!;
+              if (!(await askConfirm(deleteConfirmOpts(`למחוק את "${item.title}"?`, "אפשר לבטל מיד אחרי המחיקה.")))) return;
+              if (!assertOnline()) return;
               setMenuItem(null);
-              deleteItem.mutate(id, {
-                onSuccess: () => toast.success("נמחק"),
+              deleteItem.mutate(item.id, {
+                onSuccess: ({ undo }) => showUndoToast("נמחק", undo, { onUndone: refreshList, undoneMessage: "שוחזר" }),
                 onError: (e: Error) => toast.error(e.message),
               });
             }}
@@ -545,8 +554,9 @@ function ChecklistPage() {
               updateItem.mutate(
                 { id: editItem.id, patch },
                 {
-                  onSuccess: () => {
-                    toast.success("עודכן");
+                  onSuccess: (res) => {
+                    if (res.changed) showUndoToast("עודכן", res.undo, { onUndone: refreshList });
+                    else toast.success("עודכן");
                     setEditItem(null);
                   },
                   onError: (e: Error) => toast.error(e.message),
@@ -605,9 +615,12 @@ function EditForm({
   const [priority, setPriority] = useState<ChecklistPriority>(item.priority);
   const [notes, setNotes] = useState(item.notes ?? "");
   const [dueDate, setDueDate] = useState(item.due_date ?? "");
+  const emptied = useEmptiedGuard();
+  useFormDirty({ title, category, priority, notes, dueDate });
 
   return (
     <div className="space-y-3 pb-2">
+      {emptied.dialog}
       <label className="block">
         <span className="text-xs text-muted-foreground">כותרת</span>
         <input
@@ -678,8 +691,10 @@ function EditForm({
       </label>
 
       <button
-        onClick={() => {
+        onClick={async () => {
           if (!assertOnline()) return;
+          // Clearing a note asks first (an empty title keeps the old one).
+          if (!(await emptied.check(emptiedFields(item, { notes: notes.trim() || null })))) return;
           onSave({
             title: title.trim() || item.title,
             // Send category only when the user actually changed it.

@@ -8,7 +8,11 @@ import { useDays, useRecs, useTrip, useHotels, dayEntriesQuery } from "@/hooks/u
 import { useActiveTripId } from "@/hooks/use-active-trip";
 import { hebDate, hebWeekday, hebWeekdayShort, daysBetween } from "@/lib/format";
 import { ENTRY_TYPES, getActiveTripId } from "@/lib/constants";
-import { BottomSheet } from "@/components/BottomSheet";
+import { BottomSheet, useFormDirty, useSheetDirty } from "@/components/BottomSheet";
+import { DISCARD_CONFIRM, deleteConfirmOpts, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { diffPatch, emptiedFields } from "@/lib/edit-guard";
+import { deleteWithUndo, updateWithUndo } from "@/lib/undo-write";
+import { flightNumberFromTitle, keepUnlessChanged, notesWithExtra, parseDescFields } from "@/lib/entry-desc";
 import { ClientOnly } from "@/components/ClientOnly";
 import { DayDocumentsRow } from "@/components/DayDocuments";
 import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
@@ -271,6 +275,12 @@ function DayDetail() {
 
 
 
+  const refreshLocation = () => {
+    qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+    qc.invalidateQueries({ queryKey: ["recs", tripId] });
+    qc.invalidateQueries({ queryKey: ["recs"] });
+    qc.invalidateQueries({ queryKey: ["linked-recs"] });
+  };
   const updateEntryLocation = useMutation({
     mutationFn: async ({ entry, place }: { entry: EntryRow; place: SelectedPlace }) => {
       const patch = {
@@ -278,34 +288,40 @@ function DayDetail() {
         longitude: place.longitude,
         google_maps_url: place.google_maps_url,
       };
-      const { error } = await supabase.from("day_entries").update(patch).eq("id", entry.id);
-      if (error) throw error;
+      // Values before, for "בטל" (only the fields that change are written and restored).
+      const { data: before, error: beforeErr } = await supabase
+        .from("day_entries")
+        .select("latitude, longitude, google_maps_url")
+        .eq("id", entry.id)
+        .maybeSingle();
+      if (beforeErr) throw beforeErr;
+      const stopRes = await updateWithUndo("day_entries", entry.id, before ?? {}, patch);
       // The linked recommendation gets the point too, but only when the stop still names it
       // (stopNamesLinkedRec): a stop that became another place must not move that place.
-      if (!entry.linked_recommendation_id) return { recUpdated: false };
+      if (!entry.linked_recommendation_id) return { undo: stopRes.undo };
       const { data: rec, error: readErr } = await supabase
         .from("recommendations")
-        .select("name, city")
+        .select("name, city, latitude, longitude, google_maps_url")
         .eq("id", entry.linked_recommendation_id)
         .maybeSingle();
       if (readErr) throw readErr;
-      if (!rec || !stopNamesLinkedRec(entry, rec)) return { recUpdated: false, skippedRec: rec?.name ?? null };
-      const { error: recErr } = await supabase
-        .from("recommendations")
-        .update(patch)
-        .eq("id", entry.linked_recommendation_id);
-      if (recErr) throw recErr;
-      return { recUpdated: true };
+      if (!rec || !stopNamesLinkedRec(entry, rec)) return { undo: stopRes.undo, skippedRec: rec?.name ?? null };
+      const recRes = await updateWithUndo("recommendations", entry.linked_recommendation_id, rec, patch);
+      return {
+        undo: async () => {
+          await recRes.undo();
+          await stopRes.undo();
+        },
+      };
     },
     onSuccess: (res) => {
-      qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
-      qc.invalidateQueries({ queryKey: ["recs", tripId] });
-      qc.invalidateQueries({ queryKey: ["recs"] });
-      qc.invalidateQueries({ queryKey: ["linked-recs"] });
-      toast.success(
-        res && "skippedRec" in res && res.skippedRec
+      refreshLocation();
+      showUndoToast(
+        res.skippedRec
           ? `✅ מיקום התחנה עודכן (ההמלצה ${res.skippedRec} לא שונתה)`
           : "✅ מיקום עודכן",
+        res.undo,
+        { onUndone: refreshLocation },
       );
       setEditLocationEntry(null);
     },
@@ -327,29 +343,46 @@ function DayDetail() {
   const listRef = useRef<HTMLDivElement>(null);
   const cardRefs = useRef<Record<string, HTMLDivElement | null>>({});
 
+  const cityGuard = useEmptiedGuard();
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
+  const refreshDays = () => qc.invalidateQueries({ queryKey: ["days"] });
   const saveCity = useMutation({
     mutationFn: async () => {
-      if (!day) return;
-      const { error } = await supabase.from("itinerary_days").update({ city_label: cityValue }).eq("id", day.id);
-      if (error) throw error;
+      if (!day) return null;
+      return updateWithUndo("itinerary_days", day.id, { city_label: day.city_label ?? null }, { city_label: cityValue });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["days"] });
+    onSuccess: (res) => {
+      refreshDays();
       setEditingCity(false);
+      if (res?.changed) showUndoToast("העיר נשמרה", res.undo, { onUndone: refreshDays });
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  /** Save the city; clearing a non-empty one asks first. */
+  const submitCity = async () => {
+    if (!day || saveCity.isPending) return;
+    if (!(await cityGuard.check(emptiedFields({ city_label: day.city_label }, { city_label: cityValue })))) return;
+    saveCity.mutate();
+  };
+  /** Leave the city editor; with an unsaved change, ask first. */
+  const cancelCityEdit = async () => {
+    if (day && cityValue.trim() !== (day.city_label ?? "").trim() && !(await askConfirm(DISCARD_CONFIRM))) return;
+    setEditingCity(false);
+    setCityValue(day?.city_label ?? "");
+  };
 
+  const refreshEntries = () => {
+    qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+    qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+  };
+  // A deleted stop can be put back exactly (same id, every column, its links).
   const del = useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("day_entries").delete().eq("id", id);
-      if (error) throw error;
+    mutationFn: async (id: string) => deleteWithUndo("day_entries", id),
+    onSuccess: ({ undo }) => {
+      refreshEntries();
+      showUndoToast("נמחק", undo, { onUndone: refreshEntries, undoneMessage: "שוחזר" });
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      toast.success("נמחק");
-    },
+    onError: (e: Error) => toast.error(e.message),
   });
 
   const applyOptimalOrder = useMutation({
@@ -1199,17 +1232,17 @@ function DayDetail() {
                 value={cityValue}
                 onChange={(e) => setCityValue(e.target.value)}
                 onKeyDown={(e) => {
-                  if (e.key === "Enter") saveCity.mutate();
-                  if (e.key === "Escape") { setEditingCity(false); setCityValue(day.city_label ?? ""); }
+                  if (e.key === "Enter") void submitCity();
+                  if (e.key === "Escape") void cancelCityEdit();
                 }}
                 dir="auto"
                 placeholder="עיר או אזור"
                 className="min-h-11 min-w-0 flex-1 rounded-lg border border-border bg-background px-3 text-[14px] outline-none focus:border-[color:var(--accent)]"
               />
-              <button type="button" onClick={() => saveCity.mutate()} aria-label="שמור עיר ואזור" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[color:var(--accent)] text-white">
+              <button type="button" onClick={() => void submitCity()} disabled={saveCity.isPending} aria-label="שמור עיר ואזור" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg bg-[color:var(--accent)] text-white">
                 <Check size={17} />
               </button>
-              <button type="button" onClick={() => { setEditingCity(false); setCityValue(day.city_label ?? ""); }} aria-label="בטל עריכת עיר ואזור" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border text-foreground">
+              <button type="button" onClick={() => void cancelCityEdit()} aria-label="בטל עריכת עיר ואזור" className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-border text-foreground">
                 <X size={17} />
               </button>
             </div>
@@ -1714,11 +1747,12 @@ function DayDetail() {
             onEdit={() => { setEditEntry(detailsFor); setDetailsFor(null); }}
             onUpdateLocation={() => { setEditLocationEntry(detailsFor); setDetailsFor(null); }}
             onMove={() => { setMovingEntry(detailsFor); setDetailsFor(null); }}
-            onDelete={() => {
-              if (confirm("למחוק פריט?")) {
-                del.mutate(detailsFor.id);
-                setDetailsFor(null);
-              }
+            onDelete={async () => {
+              const target = detailsFor;
+              if (!(await askConfirm(deleteConfirmOpts(`למחוק את ${target.title}?`, "אפשר לבטל מיד אחרי המחיקה.")))) return;
+              if (!assertOnline()) return;
+              del.mutate(target.id);
+              setDetailsFor(null);
             }}
             onClose={() => setDetailsFor(null)}
             recById={recById}
@@ -1900,6 +1934,8 @@ function DayDetail() {
 
       {ratingSheet}
       {choiceDialog}
+      {confirmDialog}
+      {cityGuard.dialog}
 
 
 
@@ -2337,17 +2373,31 @@ function EntryDetails({
   const [timeDraft, setTimeDraft] = useState(entry.time_of_day ?? "");
   useEffect(() => { setTimeDraft(entry.time_of_day ?? ""); setEditingTime(false); }, [entry.id, entry.time_of_day]);
   const [savingTime, setSavingTime] = useState(false);
+  const timeGuard = useEmptiedGuard();
+  // An open time editor with a changed value guards the sheet against closing.
+  useSheetDirty(editingTime && timeDraft.trim() !== (entry.time_of_day ?? ""));
   async function saveTime() {
+    const v = timeDraft.trim() || null;
+    const before = entry.time_of_day ?? null;
+    if (v === before) { setEditingTime(false); return; }
+    // Removing a set time asks first.
+    if (!(await timeGuard.check(emptiedFields({ time_of_day: before }, { time_of_day: v })))) return;
+    if (!assertOnline()) return;
     setSavingTime(true);
-    try {
-      const v = timeDraft.trim() || null;
-      const { error } = await supabase.from("day_entries").update({ time_of_day: v }).eq("id", entry.id);
-      if (error) throw error;
-      toast.success("⏰ שעה עודכנה");
-      await resortAfterTimeEdit(dayId, entry.id, entry.time_of_day, v);
+    const refresh = () => {
       qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
       qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+    };
+    try {
+      const res = await updateWithUndo("day_entries", entry.id, { time_of_day: before }, { time_of_day: v });
+      await resortAfterTimeEdit(dayId, entry.id, before, v);
+      refresh();
       setEditingTime(false);
+      // The sheet stays open, so its own "בטל" row (SheetUndoBar) carries the undo too.
+      showUndoToast("⏰ שעה עודכנה", async () => {
+        await res.undo();
+        await resortAfterTimeEdit(dayId, entry.id, v, before);
+      }, { onUndone: refresh });
     } catch (e) {
       toast.error(e instanceof Error ? e.message : "שגיאה");
     } finally {
@@ -2386,6 +2436,7 @@ function EntryDetails({
 
   return (
     <div className="pt-1 pb-4 space-y-4" dir="rtl">
+      {timeGuard.dialog}
       {/* Media */}
       {entry.photo_url ? (
         <img
@@ -2427,7 +2478,7 @@ function EntryDetails({
               type="button"
               onClick={saveTime}
               disabled={savingTime}
-              className="w-7 h-7 rounded-full bg-[color:var(--accent)] text-white flex items-center justify-center disabled:opacity-60"
+              className="w-11 h-11 rounded-full bg-[color:var(--accent)] text-white flex items-center justify-center disabled:opacity-60"
               aria-label="שמור שעה"
             >
               <Check size={14} />
@@ -2435,7 +2486,7 @@ function EntryDetails({
             <button
               type="button"
               onClick={() => { setTimeDraft(entry.time_of_day ?? ""); setEditingTime(false); }}
-              className="w-7 h-7 rounded-full bg-muted text-foreground flex items-center justify-center"
+              className="w-11 h-11 rounded-full bg-muted text-foreground flex items-center justify-center"
               aria-label="בטל"
             >
               <X size={14} />
@@ -3078,39 +3129,69 @@ async function resortAfterTimeEdit(
   }
 }
 
-function useUpsert(dayId: string, existingId?: string) {
+/**
+ * Add / edit a stop. An edit writes only the fields that changed (updateWithUndo, against the
+ * stored row read just before), asks first when it empties a non-empty field, and offers "בטל"
+ * that puts back exactly the previous values. Render `dialog` inside the form.
+ */
+function useUpsert(dayId: string, existing?: EntryRow) {
   const qc = useQueryClient();
-  return useMutation({
+  const existingId = existing?.id;
+  const emptied = useEmptiedGuard();
+  const refresh = () => {
+    qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+    qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+    qc.invalidateQueries({ queryKey: ["recs"] });
+  };
+  const mut = useMutation({
     mutationFn: async (payload: EntryPayload) => {
       if (existingId) {
-        // The stored time before this edit, so only a real time change resorts the day.
-        let before: string | null = null;
-        if ("time_of_day" in payload) {
-          const { data, error: readErr } = await supabase
-            .from("day_entries")
-            .select("time_of_day")
-            .eq("id", existingId)
-            .maybeSingle();
-          if (readErr) throw readErr;
-          before = data?.time_of_day ?? null;
-        }
-        const { error } = await supabase.from("day_entries").update(payload).eq("id", existingId);
-        if (error) throw error;
-        if ("time_of_day" in payload) await resortAfterTimeEdit(dayId, existingId, before, payload.time_of_day);
-      } else {
-        // New stops are placed by time; the form's display_order is ignored here.
-        const { display_order: _ignored, ...row } = payload;
-        await insertDayEntry({ day_id: dayId, ...row });
+        const { data: before, error: readErr } = await supabase
+          .from("day_entries")
+          .select("*")
+          .eq("id", existingId)
+          .maybeSingle();
+        if (readErr) throw readErr;
+        if (!before) throw new Error("הפריט כבר לא קיים");
+        const res = await updateWithUndo("day_entries", existingId, before, payload);
+        // Only a real time change resorts the day.
+        const timeBefore = before.time_of_day ?? null;
+        const timeAfter = res.keys.includes("time_of_day") ? payload.time_of_day ?? null : timeBefore;
+        if (timeAfter !== timeBefore) await resortAfterTimeEdit(dayId, existingId, timeBefore, timeAfter);
+        return { res, timeBefore, timeAfter };
       }
+      // New stops are placed by time; the form's display_order is ignored here.
+      const { display_order: _ignored, ...row } = payload;
+      await insertDayEntry({ day_id: dayId, ...row });
+      return null;
     },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      qc.invalidateQueries({ queryKey: ["recs"] });
-      toast.success(existingId ? "נשמר" : "נוסף");
+    onSuccess: (out) => {
+      refresh();
+      if (!existingId || !out) {
+        toast.success("נוסף");
+        return;
+      }
+      if (!out.res.changed) {
+        toast.success("נשמר");
+        return;
+      }
+      const { res, timeBefore, timeAfter } = out;
+      showUndoToast("נשמר", async () => {
+        await res.undo();
+        if (timeAfter !== timeBefore) await resortAfterTimeEdit(dayId, existingId, timeAfter, timeBefore);
+      }, { onUndone: refresh });
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  /** Save: when the edit empties a non-empty field, ask first ("חזור לעריכה" is the default). */
+  const submit = async (payload: EntryPayload, onDone: () => void) => {
+    if (existing) {
+      const keys = emptiedFields(existing, diffPatch(existing, payload).patch);
+      if (!(await emptied.check(keys))) return;
+    }
+    mut.mutate(payload, { onSuccess: onDone });
+  };
+  return { submit, isPending: mut.isPending, dialog: emptied.dialog };
 }
 
 function L({ children }: { children: React.ReactNode }) {
@@ -3231,37 +3312,64 @@ type BaseFormProps = {
   onDone: () => void;
 };
 
-function parseDesc(desc: string | null | undefined, key: string): string {
-  if (!desc) return "";
-  const m = desc.match(new RegExp(`^${key}:\\s*(.*)$`, "m"));
-  return m ? m[1] : "";
+const FLIGHT_KEYS = ["מוצא", "יעד", "נחיתה", "הערות"];
+function flightDescription(origin: string, destination: string, arrive: string, notes: string): string {
+  return [
+    origin && `מוצא: ${origin}`,
+    destination && `יעד: ${destination}`,
+    arrive && `נחיתה: ${arrive}`,
+    notes && `הערות: ${notes}`,
+  ].filter(Boolean).join("\n");
 }
+const flightTitle = (flight: string, origin: string, destination: string) => `${flight} ${origin}→${destination}`.trim();
 
 function FlightForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
-  const [flight, setFlight] = useState(existing?.title.split(" ")[0] ?? "");
-  const [origin, setOrigin] = useState(parseDesc(existing?.description, "מוצא"));
-  const [destination, setDestination] = useState(parseDesc(existing?.description, "יעד"));
-  const [depart, setDepart] = useState(existing?.time_of_day ?? "");
-  const [arrive, setArrive] = useState(parseDesc(existing?.description, "נחיתה"));
-  const [notes, setNotes] = useState(parseDesc(existing?.description, "הערות"));
-  const mut = useUpsert(dayId, existing?.id);
+  // Every line of the stored description is shown: text outside the "key: value" format (an AI
+  // import) goes to the notes box instead of being dropped, and the flight field gets the whole
+  // title unless it ends with the route.
+  const [initial] = useState(() => {
+    const p = parseDescFields(existing?.description, FLIGHT_KEYS);
+    const origin = p.fields["מוצא"];
+    const destination = p.fields["יעד"];
+    return {
+      flight: flightNumberFromTitle(existing?.title, origin, destination),
+      origin, destination,
+      depart: existing?.time_of_day ?? "",
+      arrive: p.fields["נחיתה"],
+      notes: notesWithExtra(p),
+    };
+  });
+  const [flight, setFlight] = useState(initial.flight);
+  const [origin, setOrigin] = useState(initial.origin);
+  const [destination, setDestination] = useState(initial.destination);
+  const [depart, setDepart] = useState(initial.depart);
+  const [arrive, setArrive] = useState(initial.arrive);
+  const [notes, setNotes] = useState(initial.notes);
+  const mut = useUpsert(dayId, existing);
+  useFormDirty({ flight, origin, destination, depart, arrive, notes });
   return (
     <form onSubmit={(e) => {
       e.preventDefault();
       if (!assertOnline()) return;
-      const title = `${flight} ${origin}→${destination}`.trim();
-      const description = [
-        origin && `מוצא: ${origin}`,
-        destination && `יעד: ${destination}`,
-        arrive && `נחיתה: ${arrive}`,
-        notes && `הערות: ${notes}`,
-      ].filter(Boolean).join("\n");
-      mut.mutate({
+      // Title and description are rebuilt only from fields the user changed; otherwise the
+      // stored text stays exactly as it was.
+      const title = keepUnlessChanged(
+        flightTitle(initial.flight, initial.origin, initial.destination),
+        flightTitle(flight, origin, destination),
+        existing?.title ?? "",
+      );
+      const description = keepUnlessChanged(
+        flightDescription(initial.origin, initial.destination, initial.arrive, initial.notes),
+        flightDescription(origin, destination, arrive, notes),
+        existing?.description ?? "",
+      );
+      void mut.submit({
         entry_type: "flight", title: title || flight || "טיסה",
         description: description || null, time_of_day: depart || null, icon_emoji: "✈️",
         display_order: existing?.display_order ?? defaultOrder,
-      }, { onSuccess: onDone });
+      }, onDone);
     }} className="space-y-3">
+      {mut.dialog}
       <div><L>מספר טיסה</L><input value={flight} onChange={(e) => setFlight(e.target.value)} dir="ltr" placeholder="LY 083" className={inputCls} /></div>
       <div className="grid grid-cols-2 gap-2">
         <div><L>מוצא</L><input value={origin} onChange={(e) => setOrigin(e.target.value)} dir="ltr" placeholder="TLV" className={inputCls} /></div>
@@ -3629,15 +3737,31 @@ function HotelEntrySection(props: {
   );
 }
 
+const LODGING_KEYS = ["מחיר ללילה", "הזמנה", "ביטול", "הערות"];
+function lodgingDescription(price: string, url: string, cancel: string, notes: string): string {
+  return [
+    price && `מחיר ללילה: ${price}`,
+    url && `הזמנה: ${url}`,
+    cancel && `ביטול: ${cancel}`,
+    notes && `הערות: ${notes}`,
+  ].filter(Boolean).join("\n");
+}
+
 function LodgingForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
+  // Text outside the "key: value" lines goes to the notes box instead of being dropped.
+  const [initial] = useState(() => {
+    const p = parseDescFields(existing?.description, LODGING_KEYS);
+    return { price: p.fields["מחיר ללילה"], url: p.fields["הזמנה"], cancel: p.fields["ביטול"], notes: notesWithExtra(p) };
+  });
   const [name, setName] = useState(existing?.title ?? "");
   const [time, setTime] = useState(existing?.time_of_day ?? "");
-  const [price, setPrice] = useState(parseDesc(existing?.description, "מחיר ללילה"));
-  const [url, setUrl] = useState(parseDesc(existing?.description, "הזמנה"));
+  const [price, setPrice] = useState(initial.price);
+  const [url, setUrl] = useState(initial.url);
   const [mapsUrl, setMapsUrl] = useState(existing?.google_maps_url ?? "");
-  const [cancel, setCancel] = useState(parseDesc(existing?.description, "ביטול"));
-  const [notes, setNotes] = useState(parseDesc(existing?.description, "הערות"));
-  const mut = useUpsert(dayId, existing?.id);
+  const [cancel, setCancel] = useState(initial.cancel);
+  const [notes, setNotes] = useState(initial.notes);
+  const mut = useUpsert(dayId, existing);
+  useFormDirty({ name, time, price, url, mapsUrl, cancel, notes });
   const initialCoords = existing?.latitude != null && existing?.longitude != null
     ? { lat: Number(existing.latitude), lng: Number(existing.longitude) }
     : null;
@@ -3649,25 +3773,25 @@ function LodgingForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
       e.preventDefault();
       if (!assertOnline()) return;
       if (!name.trim()) { toast.error("שם המלון חסר"); return; }
-      const description = [
-        price && `מחיר ללילה: ${price}`,
-        url && `הזמנה: ${url}`,
-        cancel && `ביטול: ${cancel}`,
-        notes && `הערות: ${notes}`,
-      ].filter(Boolean).join("\n");
+      const description = keepUnlessChanged(
+        lodgingDescription(initial.price, initial.url, initial.cancel, initial.notes),
+        lodgingDescription(price, url, cancel, notes),
+        existing?.description ?? "",
+      );
       const local = parseLatLngFromMapsUrl(mapsUrl);
       const awaited = mapsUrl && !local && !resolvedCoords
         ? await resolver.tryResolve(mapsUrl)
         : null;
       const c = local ?? resolvedCoords ?? awaited;
-      mut.mutate({
+      void mut.submit({
         entry_type: "hotel_checkin", title: name.trim(),
         description: description || null, time_of_day: time || null, icon_emoji: "🏨",
         google_maps_url: mapsUrl || null,
         latitude: c?.lat ?? null, longitude: c?.lng ?? null,
         display_order: existing?.display_order ?? defaultOrder,
-      }, { onSuccess: onDone });
+      }, onDone);
     }} className="space-y-3">
+      {mut.dialog}
       <div><L>שם המלון</L><input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} /></div>
       <div><L>שעת צ׳ק-אין</L><input type="time" value={time} onChange={(e) => setTime(e.target.value)} dir="ltr" className={inputCls} /></div>
       <div><L>מחיר ללילה (₪)</L><input type="number" value={price} onChange={(e) => setPrice(e.target.value)} className={inputCls} /></div>
@@ -3869,11 +3993,17 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
   const [time, setTime] = useState(existing?.time_of_day ?? "");
   const [area, setArea] = useState(existing?.location_name ?? "");
   const [mapsUrl, setMapsUrl] = useState(existing?.google_maps_url ?? "");
-  const [foodType, setFoodType] = useState(recType === "food" ? parseDesc(existing?.description, "סוג") : "");
-  const [notes, setNotes] = useState(recType === "food" ? parseDesc(existing?.description, "הערות") || (existing?.description ?? "") : (existing?.description ?? ""));
+  // Food descriptions are "סוג: …\nהערות: …"; every other line (and every notes line) is kept.
+  const [initialFood] = useState(() => {
+    if (recType !== "food") return { foodType: "", notes: existing?.description ?? "" };
+    const p = parseDescFields(existing?.description, ["סוג", "הערות"]);
+    return { foodType: p.fields["סוג"], notes: notesWithExtra(p) };
+  });
+  const [foodType, setFoodType] = useState(initialFood.foodType);
+  const [notes, setNotes] = useState(initialFood.notes);
   const [saveToRecs, setSaveToRecs] = useState(false);
   const [photoUrl, setPhotoUrl] = useState<string | null>(existing?.photo_url ?? null);
-  const mut = useUpsert(dayId, existing?.id);
+  const mut = useUpsert(dayId, existing);
   const qc = useQueryClient();
   const initialCoords = existing ? resolveDayLocation(existing) : null;
   const [resolvedCoords, setResolvedCoords] = useState<{ lat: number; lng: number } | null>(initialCoords);
@@ -3936,8 +4066,13 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
         } else toast.error((err as Error).message);
       }
     }
+    const foodDescription = (t: string, n: string) => [t && `סוג: ${t}`, n && `הערות: ${n}`].filter(Boolean).join("\n");
     const description = recType === "food"
-      ? [foodType && `סוג: ${foodType}`, notes && `הערות: ${notes}`].filter(Boolean).join("\n")
+      ? keepUnlessChanged(
+          foodDescription(initialFood.foodType, initialFood.notes),
+          foodDescription(foodType, notes),
+          existing?.description ?? "",
+        )
       : notes;
     let c: { lat: number; lng: number } | null = placeCoords;
     if (!c) {
@@ -3947,7 +4082,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
         : null;
       c = local ?? resolvedCoords ?? awaited;
     }
-    mut.mutate({
+    await mut.submit({
       entry_type: recType, title: name.trim(),
       description: description || null, time_of_day: time || null,
       icon_emoji: recType === "food" ? "🍜" : "⛩",
@@ -3956,8 +4091,10 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
       latitude: c?.lat ?? null, longitude: c?.lng ?? null,
       photo_url: photoUrl,
       display_order: existing?.display_order ?? defaultOrder,
-    }, { onSuccess: onDone });
+    }, onDone);
   }
+
+  useFormDirty({ name, time, area, mapsUrl, foodType, notes, photoUrl, linkedId, saveToRecs });
 
   return (
     <form onSubmit={(e) => {
@@ -3982,6 +4119,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
           { label: "השאר", testId: "edit-keep", onSelect: () => { setUnlinkAsk(false); void save(linkedId); } },
         ]}
       />
+      {mut.dialog}
       {!manualMode && !placeSelected && !existing && (
         <SavedRecsPicker
           recType={recType}
@@ -4053,33 +4191,61 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
 
 const TRANSPORT_TYPES = ["רכבת", "אוטובוס", "מונית", "הליכה", "שינקנסן", "מטרו"];
 
+const TRANSPORT_KEYS = ["סוג", "מוצא", "יעד", "משך", "הערות"];
+function transportDescription(kind: string, from: string, to: string, duration: string, notes: string): string {
+  return [
+    `סוג: ${kind}`,
+    from && `מוצא: ${from}`,
+    to && `יעד: ${to}`,
+    duration && `משך: ${duration}`,
+    notes && `הערות: ${notes}`,
+  ].filter(Boolean).join("\n");
+}
+const transportTitle = (kind: string, from: string, to: string) => `${kind}${from && to ? ` · ${from} → ${to}` : ""}`;
+
 function TransportForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
-  const [kind, setKind] = useState(existing ? parseDesc(existing.description, "סוג") || "רכבת" : "רכבת");
-  const [from, setFrom] = useState(existing ? parseDesc(existing.description, "מוצא") : "");
-  const [to, setTo] = useState(existing ? parseDesc(existing.description, "יעד") : "");
+  // Text outside the "key: value" lines goes to the notes box instead of being dropped; title and
+  // description are rebuilt only when a field that goes into them changed.
+  const [initial] = useState(() => {
+    const p = parseDescFields(existing?.description, TRANSPORT_KEYS);
+    return {
+      kind: p.fields["סוג"] || "רכבת",
+      from: p.fields["מוצא"], to: p.fields["יעד"], duration: p.fields["משך"],
+      notes: notesWithExtra(p),
+    };
+  });
+  const [kind, setKind] = useState(initial.kind);
+  const [from, setFrom] = useState(initial.from);
+  const [to, setTo] = useState(initial.to);
   const [time, setTime] = useState(existing?.time_of_day ?? "");
-  const [duration, setDuration] = useState(existing ? parseDesc(existing.description, "משך") : "");
-  const [notes, setNotes] = useState(existing ? parseDesc(existing.description, "הערות") : "");
-  const mut = useUpsert(dayId, existing?.id);
+  const [duration, setDuration] = useState(initial.duration);
+  const [notes, setNotes] = useState(initial.notes);
+  const mut = useUpsert(dayId, existing);
+  useFormDirty({ kind, from, to, time, duration, notes });
   return (
     <form onSubmit={(e) => {
       e.preventDefault();
       if (!assertOnline()) return;
-      const description = [
-        `סוג: ${kind}`,
-        from && `מוצא: ${from}`,
-        to && `יעד: ${to}`,
-        duration && `משך: ${duration}`,
-        notes && `הערות: ${notes}`,
-      ].filter(Boolean).join("\n");
-      mut.mutate({
-        entry_type: "transport", title: `${kind}${from && to ? ` · ${from} → ${to}` : ""}`,
+      const description = existing
+        ? keepUnlessChanged(
+            transportDescription(initial.kind, initial.from, initial.to, initial.duration, initial.notes),
+            transportDescription(kind, from, to, duration, notes),
+            existing.description ?? "",
+          )
+        : transportDescription(kind, from, to, duration, notes);
+      const title = existing
+        ? keepUnlessChanged(transportTitle(initial.kind, initial.from, initial.to), transportTitle(kind, from, to), existing.title)
+        : transportTitle(kind, from, to);
+      void mut.submit({
+        entry_type: "transport", title,
         description: description || null, time_of_day: time || null, icon_emoji: "🚆",
         display_order: existing?.display_order ?? defaultOrder,
-      }, { onSuccess: onDone });
+      }, onDone);
     }} className="space-y-3">
+      {mut.dialog}
       <div><L>סוג</L>
         <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
+          {!TRANSPORT_TYPES.includes(kind) && <option>{kind}</option>}
           {TRANSPORT_TYPES.map((t) => <option key={t}>{t}</option>)}
         </select>
       </div>
@@ -4100,18 +4266,20 @@ function TransportForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps)
 function NoteForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
   const [title, setTitle] = useState(existing?.title === "הערה" ? "" : (existing?.title ?? ""));
   const [content, setContent] = useState(existing?.description ?? "");
-  const mut = useUpsert(dayId, existing?.id);
+  const mut = useUpsert(dayId, existing);
+  useFormDirty({ title, content });
   return (
     <form onSubmit={(e) => {
       e.preventDefault();
       if (!assertOnline()) return;
       if (!content.trim()) { toast.error("תוכן חסר"); return; }
-      mut.mutate({
+      void mut.submit({
         entry_type: "note", title: title.trim() || "הערה",
         description: content, icon_emoji: "📝",
         display_order: existing?.display_order ?? defaultOrder,
-      }, { onSuccess: onDone });
+      }, onDone);
     }} className="space-y-3">
+      {mut.dialog}
       <div><L>כותרת (לא חובה)</L><input value={title} onChange={(e) => setTitle(e.target.value)} className={inputCls} /></div>
       <div><L>תוכן</L><textarea value={content} onChange={(e) => setContent(e.target.value)} required rows={5} className={textareaCls} /></div>
       <button type="submit" disabled={mut.isPending} className={btnCls}>{mut.isPending ? "שומר..." : "שמור"}</button>
