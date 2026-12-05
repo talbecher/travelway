@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import { Check, FileText, Link as LinkIcon, MapPin, Utensils, X } from "lucide-react";
+import { Check, FileText, History, Link as LinkIcon, MapPin, X } from "lucide-react";
 import { Drawer } from "vaul";
 
 export const OPEN_QUICK_EXPENSE_EVENT = "open-quick-expense";
@@ -21,7 +21,7 @@ import {
   conversionLabel,
   NO_RATE_MESSAGE,
 } from "@/lib/currency";
-import { BottomSheet, BottomSheetFooter } from "./BottomSheet";
+import { BottomSheet, BottomSheetFooter, useSheetClose, useSheetDirty } from "./BottomSheet";
 import { DateField } from "./DateField";
 import { categoryToRecType, saveRecommendation } from "@/lib/recommendations";
 import { isRecPlaceDuplicateError, RecDuplicateError } from "@/lib/rec-duplicate";
@@ -33,6 +33,15 @@ import { PlacesSearch, type SelectedPlace } from "./PlacesSearch";
 import { useRecs } from "@/hooks/use-trip";
 import { NearbyExpenseChips, type NearbyPick } from "./NearbyExpenseChips";
 import { categoryAfterPick, coordsMapsUrl, recTypeToExpenseCategory } from "@/lib/nearby-expense";
+import {
+  clearDraft,
+  draftDiffers,
+  draftToRestore,
+  loadDraft,
+  restoredCurrency,
+  saveDraft,
+  type QuickExpenseDraftValues,
+} from "@/lib/quick-expense-draft";
 
 const GOOGLE_PROVIDER = "google";
 
@@ -82,6 +91,8 @@ async function findOrCreateGoogleRec(input: {
 export function GlobalFab() {
   const [open, setOpen] = useState(false);
   const [prefill, setPrefill] = useState<QuickExpensePrefill | null>(null);
+  // Bumped by "נקה" on the draft row: remounts the form empty.
+  const [draftReset, setDraftReset] = useState(0);
   const tripId = useActiveTripId();
   useEffect(() => {
     const h = (e: Event) => {
@@ -98,18 +109,33 @@ export function GlobalFab() {
       description="פרטי ההוצאה"
       contentClassName="sm:mx-auto sm:max-w-lg"
       bodyClassName="px-3 sm:px-4"
+      handleOnly
     >
       {/* Remount per trip and per opening so the currency never carries over. */}
-      <QuickExpenseForm key={`${tripId}-${open}-${prefill?.recId ?? ""}`} prefill={prefill} onDone={() => setOpen(false)} />
+      <QuickExpenseForm
+        key={`${tripId}-${open}-${prefill?.recId ?? ""}-${draftReset}`}
+        prefill={prefill}
+        onDone={() => setOpen(false)}
+        onDiscardDraft={() => { clearDraft(); setDraftReset((n) => n + 1); }}
+      />
     </BottomSheet>
   );
 }
 
 type Category = "food" | "attraction" | "transport" | "shopping" | "accommodation" | "other";
 
-function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: QuickExpensePrefill | null }) {
+function QuickExpenseForm({
+  onDone,
+  onDiscardDraft,
+  prefill,
+}: {
+  onDone: () => void;
+  onDiscardDraft: () => void;
+  prefill?: QuickExpensePrefill | null;
+}) {
   const qc = useQueryClient();
-  const { data: recs = [] } = useRecs();
+  const { data: recs = [], isSuccess: recsLoaded } = useRecs();
+  const requestClose = useSheetClose();
   const prefillRec = prefill ? recs.find((r) => r.id === prefill.recId) : undefined;
   // Existing category ↔ rec-type mapping only; otherwise the form keeps its usual default.
   const prefillCategory = prefillRec
@@ -119,16 +145,34 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
   const base = useBaseCurrency();
   const target = useTargetCurrency();
   const conv = useConversion();
-  const [amount, setAmount] = useState("");
-  // Default to the target currency when it differs from the base currency.
-  const [currency, setCurrency] = useState<"BASE" | "TARGET">(conv.sameCurrency ? "BASE" : "TARGET");
-  const [category, setCategory] = useState<Category>(prefillCategory ?? "food");
-  const [description, setDescription] = useState("");
-  const [locationName, setLocationName] = useState(prefill?.placeName ?? "");
-  const [mapsUrl, setMapsUrl] = useState(prefillRec?.google_maps_url ?? "");
+  // The values a fresh form opens with; the guard and the draft compare against these.
+  const [defaults] = useState<QuickExpenseDraftValues>(() => ({
+    amount: "",
+    // Default to the target currency when it differs from the base currency.
+    currency: conv.sameCurrency ? "BASE" : "TARGET",
+    category: prefillCategory ?? "food",
+    locationName: prefill?.placeName ?? "",
+    mapsUrl: prefillRec?.google_maps_url ?? "",
+    linkedRecId: prefill?.recId ?? null,
+    description: "",
+    date: todayLocal(),
+  }));
+  // A recent draft of this trip, unless the form was opened with values from outside ("היינו כאן").
+  const [restored] = useState(() =>
+    draftToRestore(loadDraft(), { tripId: getActiveTripId(), hasPrefill: !!prefill, now: Date.now() }),
+  );
+  const start: QuickExpenseDraftValues = restored
+    ? { ...restored, currency: restoredCurrency(restored.currency, conv.sameCurrency) }
+    : defaults;
+  const [amount, setAmount] = useState(start.amount);
+  const [currency, setCurrency] = useState<"BASE" | "TARGET">(start.currency);
+  const [category, setCategory] = useState<Category>(start.category as Category);
+  const [description, setDescription] = useState(start.description);
+  const [locationName, setLocationName] = useState(start.locationName);
+  const [mapsUrl, setMapsUrl] = useState(start.mapsUrl);
   const [saveToRecs, setSaveToRecs] = useState(false);
   // Selection-derived link/location. Cleared whenever the user edits name or link.
-  const [linkedRecId, setLinkedRecId] = useState<string | null>(prefill?.recId ?? null);
+  const [linkedRecId, setLinkedRecId] = useState<string | null>(start.linkedRecId);
   const [googlePick, setGooglePick] = useState<(SelectedPlace & { placeId: string }) | null>(null);
   const [showGoogle, setShowGoogle] = useState(false);
   const q = locationName.trim().toLowerCase();
@@ -172,7 +216,32 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
     }
     setNearbyKey(pick.key);
   };
-  const [date, setDate] = useState(todayLocal());
+  const [date, setDate] = useState(start.date);
+
+  const values: QuickExpenseDraftValues = { amount, currency, category, locationName, mapsUrl, linkedRecId, description, date };
+  // Closing (handle, X, backdrop, back) with anything typed asks "לצאת בלי לשמור?".
+  useSheetDirty(draftDiffers(values, defaults));
+  // Draft: every change after opening is kept (memory + sessionStorage); back to the defaults clears it.
+  const valuesKey = JSON.stringify(values);
+  const firstValues = useRef(valuesKey);
+  useEffect(() => {
+    if (valuesKey === firstValues.current) return;
+    firstValues.current = "";
+    const v = JSON.parse(valuesKey) as QuickExpenseDraftValues;
+    if (draftDiffers(v, defaults)) saveDraft({ ...v, tripId: getActiveTripId(), savedAt: Date.now() });
+    else clearDraft();
+  }, [valuesKey, defaults]);
+  // A restored link to a recommendation that no longer exists is dropped (the name stays).
+  useEffect(() => {
+    if (restored?.linkedRecId && recsLoaded && linkedRecId === restored.linkedRecId && !recs.some((r) => r.id === linkedRecId)) {
+      setLinkedRecId(null);
+    }
+  }, [restored, recsLoaded, recs, linkedRecId]);
+  // Amount first: focused on open with the decimal keyboard (as in the calculator).
+  useEffect(() => {
+    const id = requestAnimationFrame(() => amountInputRef.current?.focus({ preventScroll: true }));
+    return () => cancelAnimationFrame(id);
+  }, []);
 
   const recType = categoryToRecType(category);
 
@@ -215,6 +284,7 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: ["expenses"] });
       qc.invalidateQueries({ queryKey: ["recs"] });
+      clearDraft();
       toast.success("נשמר");
       onDone();
     },
@@ -242,8 +312,9 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
           type="button"
           variant="ghost"
           size="icon"
-          onClick={onDone}
+          onClick={requestClose}
           aria-label="סגור הוצאה מהירה"
+          data-testid="quick-expense-close"
           className="size-11 shrink-0 rounded-full p-0"
         >
           <span className="flex size-8 items-center justify-center rounded-full border border-border bg-surface">
@@ -251,6 +322,26 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
           </span>
         </Button>
       </div>
+
+      {restored && (
+        <div
+          role="status"
+          data-testid="quick-expense-draft"
+          className="flex min-w-0 items-center gap-2 rounded-xl border border-border bg-[color:var(--surface-2)] ps-3 text-sm text-foreground"
+        >
+          <History className="size-4 shrink-0 text-primary" aria-hidden="true" />
+          <span className="min-w-0 flex-1 truncate">המשך מהטיוטה</span>
+          <span aria-hidden="true" className="text-muted-foreground">·</span>
+          <button
+            type="button"
+            onClick={onDiscardDraft}
+            data-testid="quick-expense-draft-clear"
+            className="inline-flex min-h-11 min-w-11 shrink-0 items-center justify-center rounded-full px-3 font-medium text-[color:var(--accent)] outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            נקה
+          </button>
+        </div>
+      )}
 
       <div>
         <div
@@ -302,19 +393,33 @@ function QuickExpenseForm({ onDone, prefill }: { onDone: () => void; prefill?: Q
         )}
       </div>
 
-      <div className="grid grid-cols-1 gap-2.5 min-[390px]:grid-cols-2">
-        <label className="block min-w-0 rounded-2xl border border-border bg-surface px-3 py-2.5">
-          <span className={rowLabel}>קטגוריה</span>
-          <span className="mt-1 flex min-w-0 items-center gap-2">
-            <Utensils className="size-5 shrink-0 text-primary" aria-hidden="true" />
-            <select value={category} onChange={(e) => { setCategory(e.target.value as Category); setCategoryChosen(true); }}
-              className="h-11 min-w-0 w-full border-0 bg-transparent px-0 font-semibold text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring rounded-sm">
-              {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
-                <option key={k} value={k}>{v}</option>
-              ))}
-            </select>
-          </span>
-        </label>
+      <div className="min-w-0">
+        <span id="quick-expense-category-label" className={`${rowLabel} px-1`}>קטגוריה</span>
+        <div
+          role="group"
+          aria-labelledby="quick-expense-category-label"
+          className="-mx-3 mt-1 flex min-w-0 gap-1.5 overflow-x-auto px-3 pb-1 [scrollbar-width:none] sm:-mx-4 sm:px-4"
+        >
+          {Object.entries(CATEGORY_LABELS).map(([k, v]) => (
+            <button
+              key={k}
+              type="button"
+              aria-pressed={category === k}
+              data-category={k}
+              onClick={() => { setCategory(k as Category); setCategoryChosen(true); }}
+              className={`min-h-11 shrink-0 rounded-full border px-4 text-sm font-medium outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                category === k
+                  ? "border-primary bg-primary text-primary-foreground"
+                  : "border-border bg-surface text-foreground"
+              }`}
+            >
+              {v}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 gap-2.5">
         <div className="min-w-0 rounded-2xl border border-border bg-surface px-3 py-2.5">
           <span className={rowLabel}>תאריך</span>
           <div className="mt-1 min-w-0">

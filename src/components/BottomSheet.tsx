@@ -12,7 +12,11 @@ import { isDirty } from "@/lib/edit-guard";
  * the sheet is dirty, dragging it down, tapping the backdrop, Escape and router "back" ask
  * "לצאת בלי לשמור?" ("המשך לערוך" is the default) instead of closing.
  */
-type SheetGuardValue = { setDirty: (id: string, dirty: boolean) => void };
+type SheetGuardValue = {
+  setDirty: (id: string, dirty: boolean) => void;
+  /** Closes the sheet; while a form in it is dirty, asks "לצאת בלי לשמור?" first. */
+  requestClose: () => void;
+};
 const SheetGuardContext = createContext<SheetGuardValue | null>(null);
 
 export function useSheetDirty(dirty: boolean) {
@@ -34,6 +38,13 @@ export function useFormDirty(values: Record<string, unknown>, enabled = true): b
   useSheetDirty(dirty);
   return dirty;
 }
+
+/** A close action (e.g. an X button inside the sheet) that goes through the unsaved-changes guard. */
+export function useSheetClose(): () => void {
+  const guard = useContext(SheetGuardContext);
+  return guard?.requestClose ?? noop;
+}
+const noop = () => {};
 
 /** For a component that renders its own <BottomSheet>: place inside it to register `dirty`. */
 export function SheetDirty({ dirty }: { dirty: boolean }) {
@@ -75,6 +86,7 @@ export function BottomSheet({
   contentClassName,
   bodyClassName,
   repositionInputs = true,
+  handleOnly = false,
   children,
 }: {
   open: boolean;
@@ -85,6 +97,11 @@ export function BottomSheet({
   contentClassName?: string;
   bodyClassName?: string;
   repositionInputs?: boolean;
+  /**
+   * Drag-to-dismiss only from the top handle (44px target); dragging or scrolling the content
+   * only scrolls it. Off by default, so other sheets keep their behavior.
+   */
+  handleOnly?: boolean;
   children: ReactNode;
 }) {
   const [footerTarget, setFooterTarget] = useState<HTMLDivElement | null>(null);
@@ -102,16 +119,6 @@ export function BottomSheet({
   const hasFooter = footer != null || portalFooterCount > 0;
 
   const [dirtyIds, setDirtyIds] = useState<ReadonlySet<string>>(() => new Set());
-  const guardValue = useMemo<SheetGuardValue>(() => ({
-    setDirty: (id, dirty) =>
-      setDirtyIds((prev) => {
-        if (prev.has(id) === dirty) return prev;
-        const next = new Set(prev);
-        if (dirty) next.add(id);
-        else next.delete(id);
-        return next;
-      }),
-  }), []);
   const guarded = open && dirtyIds.size > 0;
   const { confirm, dialog: discardDialog } = useConfirm();
   const asking = useRef(false);
@@ -127,9 +134,33 @@ export function BottomSheet({
   const requestClose = useCallback(async () => {
     if (await askDiscard()) onOpenChange(false);
   }, [askDiscard, onOpenChange]);
+  const guardedRef = useRef(guarded);
+  guardedRef.current = guarded;
+  const closeRef = useRef<() => void>(() => {});
+  closeRef.current = () => {
+    if (guardedRef.current) void requestClose();
+    else onOpenChange(false);
+  };
+  const guardValue = useMemo<SheetGuardValue>(() => ({
+    setDirty: (id, dirty) =>
+      setDirtyIds((prev) => {
+        if (prev.has(id) === dirty) return prev;
+        const next = new Set(prev);
+        if (dirty) next.add(id);
+        else next.delete(id);
+        return next;
+      }),
+    requestClose: () => closeRef.current(),
+  }), []);
   // While guarded the drawer is not dismissible (Vaul would close it on drag); a downward drag
   // from the top of the sheet asks instead.
   const bodyRef = useRef<HTMLDivElement | null>(null);
+  const askOnDownwardDrag = (startY: number) => {
+    // The release can land outside the sheet (a long drag), so it is read on the window.
+    window.addEventListener("pointerup", (up) => {
+      if (up.clientY - startY > 80) void requestClose();
+    }, { once: true });
+  };
 
   return (
     <Drawer.Root
@@ -137,6 +168,7 @@ export function BottomSheet({
       open={open}
       onOpenChange={onOpenChange}
       dismissible={!guarded}
+      handleOnly={handleOnly}
       direction="bottom"
       repositionInputs={repositionInputs}
       onAnimationEnd={(isOpen) => {
@@ -162,14 +194,11 @@ export function BottomSheet({
             void requestClose();
           }}
           onPointerDown={(e) => {
-            if (!guarded) return;
+            // With handleOnly Vaul does not call this; the handle below asks instead.
+            if (!guarded || handleOnly) return;
             const field = (e.target as HTMLElement).closest("input, textarea, select, button, a, [contenteditable]");
             if (field || (bodyRef.current?.scrollTop ?? 0) > 0) return;
-            const startY = e.clientY;
-            // The release can land outside the sheet (a long drag), so it is read on the window.
-            window.addEventListener("pointerup", (up) => {
-              if (up.clientY - startY > 80) void requestClose();
-            }, { once: true });
+            askOnDownwardDrag(e.clientY);
           }}
         >
           {guarded && <SheetNavGuard ask={askDiscard} />}
@@ -177,9 +206,27 @@ export function BottomSheet({
           <SheetGuardContext.Provider value={guardValue}>
           <BottomSheetFooterContext.Provider value={footerContext}>
             <header className="shrink-0">
-              <div className="flex justify-center pb-1.5 pt-2.5">
-                <div className="h-1 w-10 rounded-full bg-border-strong" />
-              </div>
+              {handleOnly ? (
+                <div
+                  className="flex justify-center"
+                  data-sheet-handle
+                  onPointerDown={(e) => {
+                    if (guarded) askOnDownwardDrag(e.clientY);
+                  }}
+                >
+                  {/* preventCycle: a tap on Vaul's handle would otherwise close a guarded sheet unasked. */}
+                  <Drawer.Handle
+                    preventCycle
+                    className="!h-11 !w-32 !bg-transparent !opacity-100 !touch-none"
+                  >
+                    <span className="absolute inset-x-0 top-1/2 mx-auto h-1 w-10 -translate-y-1/2 rounded-full bg-border-strong" />
+                  </Drawer.Handle>
+                </div>
+              ) : (
+                <div className="flex justify-center pb-1.5 pt-2.5">
+                  <div className="h-1 w-10 rounded-full bg-border-strong" />
+                </div>
+              )}
               {title && (
                 <Drawer.Title className="px-4 pb-2 text-right text-base font-medium">{title}</Drawer.Title>
               )}
