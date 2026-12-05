@@ -5,7 +5,10 @@ import { supabase } from "@/integrations/supabase/client";
 import { useDays, useHotels } from "@/hooks/use-trip";
 import { getActiveTripId } from "@/lib/constants";
 import { hebDate, daysBetween } from "@/lib/format";
-import { BottomSheet } from "@/components/BottomSheet";
+import { BottomSheet, useFormDirty } from "@/components/BottomSheet";
+import { showUndoToast, useEmptiedGuard } from "@/components/DataGuard";
+import { diffPatch, emptiedFields } from "@/lib/edit-guard";
+import { updateWithUndo } from "@/lib/undo-write";
 import { PlacesSearch, type SelectedPlace } from "@/components/PlacesSearch";
 import { PhotoUploader } from "@/components/PhotoUploader";
 import { DateField } from "@/components/DateField";
@@ -87,6 +90,12 @@ export function HotelForm({
     existing ? { name: existing.hotel_name, address: existing.address ?? "" } : null,
   );
   const [manualMode, setManualMode] = useState(!!existing);
+  const emptied = useEmptiedGuard();
+  useFormDirty({
+    hotel_name, type, city, address, checkin_date, checkout_date, price_per_night, cancellation_deadline,
+    booking_platform, confirmation_url, notes, google_maps_url, photoUrl,
+    lat: coords?.lat ?? null, lng: coords?.lng ?? null,
+  });
 
   function handlePlace(p: SelectedPlace) {
     setName(p.name);
@@ -157,11 +166,18 @@ export function HotelForm({
       let hotelId: string;
       let hadEntries = false;
       let hadExpenses = false;
+      let before: Hotel | null = null;
+      let rowUndo: (() => Promise<void>) | null = null;
       if (existing) {
         hadEntries = await hotelHasItineraryEntries(existing.id);
         hadExpenses = await hotelHasExpenses(existing.id);
-        const { error } = await supabase.from("hotels").update(payload).eq("id", existing.id);
-        if (error) throw error;
+        // The stored row just before: only changed fields are written, "בטל" restores them.
+        const { data: stored, error: readErr } = await supabase.from("hotels").select("*").eq("id", existing.id).maybeSingle();
+        if (readErr) throw readErr;
+        if (!stored) throw new Error("המלון כבר לא קיים");
+        before = stored as Hotel;
+        const res = await updateWithUndo("hotels", existing.id, stored, payload);
+        if (res.changed) rowUndo = res.undo;
         hotelId = existing.id;
       } else {
         const { data, error } = await supabase
@@ -186,11 +202,23 @@ export function HotelForm({
         );
         resynced = true;
       }
+      const replaced = replace && overlaps.length > 0;
+      // Undo: the hotel row back, and (when the stay was re-synced) the itinerary and expenses
+      // rebuilt from it — the same sync, from the previous values. Replaced (deleted) hotels can't
+      // come back, so a replace has no undo.
+      const prevHotel = before;
+      const undo = rowUndo && !replaced && (!resynced || (prevHotel?.checkin_date && prevHotel.checkout_date))
+        ? async () => {
+            await rowUndo!();
+            if (resynced && prevHotel) await syncHotelToItinerary(prevHotel, days, payload.hotel_name);
+          }
+        : null;
       return {
         kind: "saved" as const,
         hotelId,
         resynced,
-        replaced: replace && overlaps.length > 0,
+        replaced,
+        undo,
       };
     },
     onSuccess: (r) => {
@@ -198,15 +226,20 @@ export function HotelForm({
         setConflicts(r.conflicts);
         return;
       }
-      qc.invalidateQueries({ queryKey: ["hotels"] });
-      if (r.resynced || r.replaced) {
-        qc.invalidateQueries({ queryKey: ["day-entries"] });
-        qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-        qc.invalidateQueries({ queryKey: ["expenses"] });
-        toast.success(r.replaced ? "הוחלף · המסלול וההוצאות עודכנו" : "נשמר · המסלול עודכן");
-      } else {
-        toast.success(existing ? "נשמר" : "נוסף");
-      }
+      const refresh = () => {
+        qc.invalidateQueries({ queryKey: ["hotels"] });
+        if (r.resynced || r.replaced) {
+          qc.invalidateQueries({ queryKey: ["day-entries"] });
+          qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+          qc.invalidateQueries({ queryKey: ["expenses"] });
+        }
+      };
+      refresh();
+      const message = r.resynced || r.replaced
+        ? (r.replaced ? "הוחלף · המסלול וההוצאות עודכנו" : "נשמר · המסלול עודכן")
+        : existing ? "נשמר" : "נוסף";
+      if (r.undo) showUndoToast(message, r.undo, { onUndone: refresh });
+      else toast.success(message);
       onSaved?.(r.hotelId);
       onDone();
     },
@@ -216,13 +249,24 @@ export function HotelForm({
   return (
     <>
       <form
-        onSubmit={(e) => {
+        onSubmit={async (e) => {
           e.preventDefault();
           if (!assertOnline()) return;
+          if (existing) {
+            // Emptying notes / address or removing the location asks first.
+            const next = {
+              notes: notes.trim() || null,
+              address: address.trim() || null,
+              latitude: coords?.lat ?? null,
+              longitude: coords?.lng ?? null,
+            };
+            if (!(await emptied.check(emptiedFields(existing, diffPatch(existing, next).patch)))) return;
+          }
           save.mutate({});
         }}
         className="flex flex-col pt-1 pb-2"
       >
+        {emptied.dialog}
         <div className="space-y-3 -mx-1 px-1">
           {!manualMode && !placeSelected && (
             <>

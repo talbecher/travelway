@@ -6,7 +6,7 @@ import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { setStopLinkedRecommendation } from "@/lib/recommendations";
 
-export type Choice = { label: string; onSelect: () => void; primary?: boolean; testId?: string };
+export type Choice = { label: string; onSelect: () => void; primary?: boolean; testId?: string; danger?: boolean };
 
 /**
  * A small centered question with labelled choices (the first primary choice gets focus, so it is
@@ -18,12 +18,15 @@ export function ChoiceDialog({
   description,
   choices,
   onCancel,
+  hideCancel = false,
 }: {
   open: boolean;
   title: string;
   description?: ReactNode;
   choices: Choice[];
   onCancel: () => void;
+  /** No separate "ביטול" row: one of the choices already means "back" (Escape still cancels). */
+  hideCancel?: boolean;
 }) {
   return (
     <AlertDialogPrimitive.Root open={open} onOpenChange={(o) => !o && onCancel()}>
@@ -64,18 +67,22 @@ export function ChoiceDialog({
                     "min-h-11 w-full rounded-xl px-3 text-[15px] font-medium " +
                     (c.primary
                       ? "bg-[color:var(--accent)] text-white"
-                      : "border border-border bg-card text-foreground")
+                      : c.danger
+                        ? "border border-[color:var(--accent-2)]/40 bg-card text-[color:var(--accent-2)]"
+                        : "border border-border bg-card text-foreground")
                   }
                 >
                   {c.label}
                 </button>
               </AlertDialogPrimitive.Action>
             ))}
-            <AlertDialogPrimitive.Cancel asChild>
-              <button type="button" className="min-h-11 w-full rounded-xl text-[14px] text-muted-foreground">
-                ביטול
-              </button>
-            </AlertDialogPrimitive.Cancel>
+            {!hideCancel && (
+              <AlertDialogPrimitive.Cancel asChild>
+                <button type="button" className="min-h-11 w-full rounded-xl text-[14px] text-muted-foreground">
+                  ביטול
+                </button>
+              </AlertDialogPrimitive.Cancel>
+            )}
           </div>
         </AlertDialogPrimitive.Content>
       </AlertDialogPrimitive.Portal>

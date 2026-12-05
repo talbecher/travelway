@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useActiveTripId } from "@/hooks/use-active-trip";
 import type { ChecklistPriority } from "@/lib/checklist-templates";
+import { deleteWithUndo, updateWithUndo } from "@/lib/undo-write";
 
 export type ChecklistItem = {
   id: string;
@@ -74,9 +75,12 @@ export function useAddChecklistItem() {
 export function useUpdateChecklistItem() {
   const invalidate = useInvalidate();
   return useMutation({
+    // Only changed fields are written; the result's `undo` restores exactly their previous values.
     mutationFn: async ({ id, patch }: { id: string; patch: Partial<NewChecklistItem> }) => {
-      const { error } = await supabase.from("checklist_items").update(patch).eq("id", id);
-      if (error) throw error;
+      const { data: before, error: readErr } = await supabase.from("checklist_items").select("*").eq("id", id).maybeSingle();
+      if (readErr) throw readErr;
+      if (!before) throw new Error("המשימה כבר לא קיימת");
+      return updateWithUndo("checklist_items", id, before, patch);
     },
     onSuccess: invalidate,
   });
@@ -99,10 +103,8 @@ export function useToggleChecklistItem() {
 export function useDeleteChecklistItem() {
   const invalidate = useInvalidate();
   return useMutation({
-    mutationFn: async (id: string) => {
-      const { error } = await supabase.from("checklist_items").delete().eq("id", id);
-      if (error) throw error;
-    },
+    // The result's `undo` inserts the same row again (same id, every column).
+    mutationFn: (id: string) => deleteWithUndo("checklist_items", id),
     onSuccess: invalidate,
   });
 }

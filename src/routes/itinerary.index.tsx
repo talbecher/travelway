@@ -14,6 +14,9 @@ import { toast } from "sonner";
 import { useDayWeather } from "@/hooks/use-weather";
 import { WeatherIcon } from "@/components/WeatherIcon";
 import { BottomSheet } from "@/components/BottomSheet";
+import { DISCARD_CONFIRM, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { emptiedFields } from "@/lib/edit-guard";
+import { updateWithUndo } from "@/lib/undo-write";
 import { generateAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { ExportAISheet } from "@/components/ExportAISheet";
@@ -148,21 +151,33 @@ function Itinerary() {
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const suppressDayClick = useRef(false);
 
+  const refreshDays = () => {
+    qc.invalidateQueries({ queryKey: ["days"] });
+    qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+  };
   const saveCity = useMutation({
-    mutationFn: async ({ id, city }: { id: string; city: string }) => {
-      const { error } = await supabase
-        .from("itinerary_days")
-        .update({ city_label: city })
-        .eq("id", id);
-      if (error) throw error;
-    },
-    onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["days"] });
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+    mutationFn: async ({ id, city, before }: { id: string; city: string; before: string | null }) =>
+      updateWithUndo("itinerary_days", id, { city_label: before }, { city_label: city }),
+    onSuccess: (res) => {
+      refreshDays();
       setEditingId(null);
+      if (res.changed) showUndoToast("העיר נשמרה", res.undo, { onUndone: refreshDays });
     },
     onError: (e: Error) => toast.error(e.message),
   });
+  const cityGuard = useEmptiedGuard();
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
+  /** Save a day's city; clearing a non-empty one asks first. */
+  const submitCity = async (d: { id: string; city_label: string | null }) => {
+    if (saveCity.isPending) return;
+    if (!(await cityGuard.check(emptiedFields({ city_label: d.city_label }, { city_label: editValue })))) return;
+    saveCity.mutate({ id: d.id, city: editValue, before: d.city_label ?? null });
+  };
+  /** Leave the city editor; with an unsaved change, ask first. */
+  const cancelCityEdit = async (d: { city_label: string | null }) => {
+    if (editValue.trim() !== (d.city_label ?? "").trim() && !(await askConfirm(DISCARD_CONFIRM))) return;
+    setEditingId(null);
+  };
 
   const delDay = useMutation({
     mutationFn: async (id: string) => {
@@ -364,6 +379,8 @@ function Itinerary() {
         html:not(.dark) .itinerary-overview .overview-today { top: 12px; left: 10px; font-size: 11px; font-weight: 650; background: var(--surface); color: var(--accent-text); }
         html:not(.dark) .itinerary-overview .overview-search-result > span:nth-child(2) > span { white-space: normal; overflow-wrap: anywhere; }
       `}</style>
+      {cityGuard.dialog}
+      {confirmDialog}
       <header className="overview-header relative grid grid-cols-[minmax(0,1fr)_auto] items-start gap-3">
         <div className="min-w-0">
           <h1 className="text-[20px] font-medium">מסלול</h1>
@@ -642,22 +659,24 @@ function Itinerary() {
                           dir="ltr"
                           onChange={(e) => setEditValue(e.target.value)}
                           onKeyDown={(e) => {
-                            if (e.key === "Enter") saveCity.mutate({ id: d.id, city: editValue });
-                            if (e.key === "Escape") setEditingId(null);
+                            if (e.key === "Enter") void submitCity(d);
+                            if (e.key === "Escape") void cancelCityEdit(d);
                           }}
                           className="min-w-0 rounded-md border border-input bg-background px-2 text-xs outline-none focus:border-accent"
                           placeholder="עיר / איזור"
                         />
                         <button
                           type="button"
-                          onClick={() => saveCity.mutate({ id: d.id, city: editValue })}
+                          onClick={() => void submitCity(d)}
+                          aria-label="שמור עיר"
                           className="flex h-11 w-11 items-center justify-center rounded-md text-success"
                         >
                           <Check size={14} />
                         </button>
                         <button
                           type="button"
-                          onClick={() => setEditingId(null)}
+                          onClick={() => void cancelCityEdit(d)}
+                          aria-label="בטל עריכת עיר"
                           className="flex h-11 w-11 items-center justify-center rounded-md text-muted-foreground"
                         >
                           <X size={14} />

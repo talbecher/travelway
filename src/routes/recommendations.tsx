@@ -11,7 +11,10 @@ import { getActiveTripId } from "@/lib/constants";
 import { haversine, fmtDistance, geoFailureKind } from "@/lib/geo";
 import { hebDate, ils, daysBetween, todayLocal } from "@/lib/format";
 import { todayCityLabel } from "@/lib/recs-map-view";
-import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
+import { BottomSheet, BottomSheetFooter, useFormDirty } from "@/components/BottomSheet";
+import { deleteConfirmOpts, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
+import { diffPatch, emptiedFields, type Row } from "@/lib/edit-guard";
+import { deleteWithUndo, RECOMMENDATION_DELETE, updateWithUndo } from "@/lib/undo-write";
 import { MarkVisitedButton } from "@/components/MarkVisited";
 import { EmptyState } from "@/components/EmptyState";
 import { ClientOnly } from "@/components/ClientOnly";
@@ -258,18 +261,25 @@ function Recs() {
 
   const selectAllVisible = () => setSelectedIds(new Set(visibleIds));
 
+  const refreshAfterRecDelete = () => {
+    qc.invalidateQueries({ queryKey: ["recs"] });
+    qc.invalidateQueries({ queryKey: ["rec-sources"] });
+    qc.invalidateQueries({ queryKey: ["linked-recs"] });
+    qc.invalidateQueries({ queryKey: ["day-entries"] });
+    qc.invalidateQueries({ queryKey: ["documents"] });
+    qc.invalidateQueries({ queryKey: ["expenses"] });
+  };
   const bulkDelete = useMutation({
     mutationFn: async () => {
       const ids = Array.from(selectedIds);
-      if (ids.length === 0) return 0;
-      const { error } = await supabase.from("recommendations").delete().in("id", ids);
-      if (error) throw error;
-      return ids.length;
+      if (ids.length === 0) return null;
+      // Same exact undo as a single delete: rows, sources and links come back.
+      const { undo } = await deleteWithUndo("recommendations", ids, RECOMMENDATION_DELETE);
+      return { n: ids.length, undo };
     },
-    onSuccess: (n) => {
-      qc.invalidateQueries({ queryKey: ["recs"] });
-      qc.invalidateQueries({ queryKey: ["rec-sources"] });
-      toast.success(`נמחקו ${n} המלצות`);
+    onSuccess: (r) => {
+      refreshAfterRecDelete();
+      if (r) showUndoToast(`נמחקו ${r.n} המלצות`, r.undo, { onUndone: refreshAfterRecDelete, undoneMessage: "שוחזר" });
       exitSelection();
     },
     onError: (e: Error) => toast.error(e.message),
@@ -1208,14 +1218,21 @@ function PlaceCard({
     onSuccess: () => qc.invalidateQueries({ queryKey: ["recs"] }),
   });
 
+  const refreshRecs = () => {
+    qc.invalidateQueries({ queryKey: ["recs"] });
+    qc.invalidateQueries({ queryKey: ["rec-sources"] });
+    qc.invalidateQueries({ queryKey: ["linked-recs"] });
+    qc.invalidateQueries({ queryKey: ["day-entries"] });
+    qc.invalidateQueries({ queryKey: ["documents"] });
+    qc.invalidateQueries({ queryKey: ["expenses"] });
+  };
+  // "בטל" puts the recommendation back with the same id, its sources and its links.
   const del = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from("recommendations").delete().eq("id", rec.id);
-      if (error) throw error;
-    },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["recs"] }); qc.invalidateQueries({ queryKey: ["rec-sources"] }); toast.success("נמחק"); },
+    mutationFn: () => deleteWithUndo("recommendations", rec.id, RECOMMENDATION_DELETE),
+    onSuccess: ({ undo }) => { refreshRecs(); showUndoToast("נמחק", undo, { onUndone: refreshRecs, undoneMessage: "שוחזר" }); },
     onError: (e: Error) => toast.error(e.message),
   });
+  const { confirm: askConfirm, dialog: confirmDialog } = useConfirm();
 
   const typeLabel = rec.type === "food" ? "אוכל" : rec.type === "hotel" ? "לינה" : "אטרקציה";
 
@@ -1272,7 +1289,11 @@ function PlaceCard({
               className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Pencil size={16} />
             </button>
-            <button onClick={(e) => { stop(e); if (confirm(`למחוק את ${rec.name}?`)) del.mutate(); }} aria-label="מחק"
+            <button onClick={async (e) => {
+              stop(e);
+              if (!(await askConfirm(deleteConfirmOpts(`למחוק את ${rec.name}?`, "אפשר לבטל מיד אחרי המחיקה.")))) return;
+              if (assertOnline()) del.mutate();
+            }} aria-label="מחק"
               className="flex min-h-11 min-w-11 items-center justify-center rounded-xl text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
               <Trash2 size={16} />
             </button>
@@ -1368,6 +1389,8 @@ function PlaceCard({
 
   return (
     <>
+      {/* Outside the card: clicks in the dialog must not reach the card's own onClick. */}
+      {confirmDialog}
       {selectionMode ? (
         <div
           role="checkbox"
@@ -1457,6 +1480,11 @@ function RecForm({ defaultType, existing, onDone, onShowExisting }: { defaultTyp
   );
   const [manualMode, setManualMode] = useState(!!existing);
   const [duplicateOf, setDuplicateOf] = useState<ExistingRecRef | null>(null);
+  const emptied = useEmptiedGuard();
+  useFormDirty({
+    type, name, city, address, url, notes, bookingDeadline, bookingTime, bookingUrl, bookingNote,
+    bookingStatus, photoUrl, lat: selectedCoords?.lat ?? null, lng: selectedCoords?.lng ?? null,
+  });
 
   function handlePlace(p: SelectedPlace) {
     setDuplicateOf(null);
@@ -1522,32 +1550,60 @@ function RecForm({ defaultType, existing, onDone, onShowExisting }: { defaultTyp
             booking_status: "none",
           };
       if (existing) {
-        const { error } = await supabase.from("recommendations").update(payload).eq("id", existing.id);
-        if (error) await rethrowRecDuplicate(error, getActiveTripId(), identity);
-        if (isBooked) await markRecommendationBooked(existing.id, bookingDetails);
-        // Two-way sync: propagate to any linked day_entries
-        const { data: linkedEntries } = await supabase
-          .from("day_entries")
-          .select("id, day_id")
-          .eq("linked_recommendation_id", existing.id);
-        const linked = linkedEntries ?? [];
-        if (linked.length > 0) {
-          const { error: syncErr } = await supabase
-            .from("day_entries")
-            .update({
-              title: payload.name,
-              location_name: payload.address,
-              latitude: payload.latitude,
-              longitude: payload.longitude,
-              google_maps_url: payload.google_maps_url,
-              photo_url: payload.photo_url,
-            })
-            .eq("linked_recommendation_id", existing.id);
-          if (syncErr) throw syncErr;
-          const dayIds = [...new Set(linked.map((e) => e.day_id))];
-          return { syncedDays: dayIds };
+        // The stored row just before the edit: only fields that differ are written, and "בטל"
+        // puts back exactly their previous values.
+        const { data: before, error: readErr } = await supabase
+          .from("recommendations")
+          .select("*")
+          .eq("id", existing.id)
+          .maybeSingle();
+        if (readErr) throw readErr;
+        if (!before) throw new Error("ההמלצה כבר לא קיימת");
+        let recRes: Awaited<ReturnType<typeof updateWithUndo>>;
+        try {
+          recRes = await updateWithUndo("recommendations", existing.id, before, payload);
+        } catch (error) {
+          return rethrowRecDuplicate(error, getActiveTripId(), identity);
         }
-        return { syncedDays: [] as string[] };
+        if (isBooked) await markRecommendationBooked(existing.id, bookingDetails);
+        // The booking RPC (status, details, document) has no exact undo: then no "בטל".
+        const bookingWritten = isBooked && (
+          before.booking_status !== "booked"
+          || (before.booking_time ?? "") !== bookingTime.trim()
+          || (before.booking_url ?? "") !== bookingUrl.trim()
+          || (before.booking_note ?? "") !== bookingNote.trim()
+        );
+        // Two-way sync to linked day stops: only the fields this edit changed. A field the edit
+        // did not touch (e.g. an address the recommendation never had) never overwrites a stop.
+        const SYNC: Record<string, string> = {
+          name: "title", address: "location_name", latitude: "latitude", longitude: "longitude",
+          google_maps_url: "google_maps_url", photo_url: "photo_url",
+        };
+        const entryPatch: Row = {};
+        for (const k of recRes.keys) if (SYNC[k]) entryPatch[SYNC[k]] = (payload as Row)[k];
+        const syncCols = Object.keys(entryPatch);
+        const { data: linkedEntries, error: linkedErr } = await supabase
+          .from("day_entries")
+          .select(["id", "day_id", ...syncCols].join(", "))
+          .eq("linked_recommendation_id", existing.id);
+        if (linkedErr) throw linkedErr;
+        const linked = (linkedEntries ?? []) as unknown as Row[];
+        const entryUndos: Array<() => Promise<void>> = [];
+        if (linked.length > 0 && syncCols.length > 0) {
+          for (const entry of linked) {
+            const r = await updateWithUndo("day_entries", String(entry.id), entry, entryPatch);
+            if (r.changed) entryUndos.push(r.undo);
+          }
+        }
+        const dayIds = syncCols.length > 0 ? [...new Set(linked.map((e) => String(e.day_id)))] : [];
+        const changed = recRes.changed || entryUndos.length > 0;
+        const undo = changed && !bookingWritten
+          ? async () => {
+              for (const u of entryUndos) await u();
+              await recRes.undo();
+            }
+          : null;
+        return { syncedDays: dayIds, undo };
       } else {
         const { data: inserted, error } = await supabase
           .from("recommendations")
@@ -1557,20 +1613,24 @@ function RecForm({ defaultType, existing, onDone, onShowExisting }: { defaultTyp
         if (error) await rethrowRecDuplicate(error, getActiveTripId(), identity);
         if (!inserted) throw new Error("השמירה נכשלה");
         if (isBooked) await markRecommendationBooked(inserted.id, bookingDetails);
-        return { syncedDays: [] as string[] };
+        return { syncedDays: [] as string[], undo: null };
       }
     },
     onSuccess: (result) => {
-      invalidateBookingQueries(qc);
-      for (const dayId of result.syncedDays) {
-        qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
-      }
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
-      if (result.syncedDays.length > 0) {
-        toast.success(`✅ עודכן גם ב-${result.syncedDays.length} ימים במסלול`);
-      } else {
-        toast.success(existing ? "נשמר" : "נוסף");
-      }
+      const refresh = () => {
+        invalidateBookingQueries(qc);
+        for (const dayId of result.syncedDays) {
+          qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+        }
+        qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
+        qc.invalidateQueries({ queryKey: ["linked-recs"] });
+      };
+      refresh();
+      const message = result.syncedDays.length > 0
+        ? `✅ עודכן גם ב-${result.syncedDays.length} ימים במסלול`
+        : existing ? "נשמר" : "נוסף";
+      if (result.undo) showUndoToast(message, result.undo, { onUndone: refresh });
+      else toast.success(message);
       onDone();
     },
     onError: (e: Error) => {
@@ -1610,9 +1670,26 @@ function RecForm({ defaultType, existing, onDone, onShowExisting }: { defaultTyp
   return (
     <form
       id="recommendation-form"
-      onSubmit={(e) => { e.preventDefault(); if (!assertOnline()) return; setDuplicateOf(null); save.mutate(); }}
+      onSubmit={async (e) => {
+        e.preventDefault();
+        if (!assertOnline()) return;
+        setDuplicateOf(null);
+        if (existing) {
+          // Emptying notes / address or removing the location asks first.
+          const coords = selectedCoords ?? resolveDayLocation({ google_maps_url: url });
+          const next = {
+            notes: notes.trim() || null,
+            address: address.trim() || null,
+            latitude: coords?.lat ?? null,
+            longitude: coords?.lng ?? null,
+          };
+          if (!(await emptied.check(emptiedFields(existing, diffPatch(existing, next).patch)))) return;
+        }
+        save.mutate();
+      }}
       className="flex min-w-0 max-w-full flex-col pt-1 pb-2"
     >
+      {emptied.dialog}
       <div className="sticky top-0 z-10 min-w-0 max-w-full pt-1 pb-2 bg-card">
         <div className="flex min-w-0 gap-1 bg-muted rounded-lg p-1">
           {seg("food", "אוכל", "🍜", "var(--accent-2)")}
@@ -1944,7 +2021,7 @@ function HotelCard({ h, onEdit }: { h: Hotel; onEdit: () => void }) {
         <button onClick={onEdit} className="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl border border-border text-xs focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <Pencil size={11} /> ערוך
         </button>
-        <button onClick={() => { if (confirm(`למחוק את ${h.hotel_name}?\n\nהמלון, כניסות המסלול שלו וכל הוצאות הלינה שלו יימחקו.`)) del.mutate(); }} className="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl border border-border text-xs text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
+        <button onClick={() => { if (confirm(`למחוק את ${h.hotel_name}?\n\nהמלון, כניסות המסלול שלו וכל הוצאות הלינה שלו יימחקו.\nאי אפשר לבטל את המחיקה.`)) del.mutate(); }} className="inline-flex min-h-11 flex-1 items-center justify-center gap-1 rounded-xl border border-border text-xs text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring">
           <Trash2 size={11} /> מחק
         </button>
       </div>
@@ -1957,17 +2034,30 @@ function PostStayForm({ hotel }: { hotel: Hotel }) {
   const qc = useQueryClient();
   const [rating, setRating] = useState(hotel.post_stay_rating ?? 0);
   const [review, setReview] = useState(hotel.post_stay_review ?? "");
+  const emptied = useEmptiedGuard();
+  const refresh = () => qc.invalidateQueries({ queryKey: ["hotels"] });
   const save = useMutation({
-    mutationFn: async () => {
-      const { error } = await supabase.from("hotels")
-        .update({ post_stay_rating: rating || null, post_stay_review: review || null })
-        .eq("id", hotel.id);
-      if (error) throw error;
+    mutationFn: () => updateWithUndo(
+      "hotels",
+      hotel.id,
+      { post_stay_rating: hotel.post_stay_rating, post_stay_review: hotel.post_stay_review },
+      { post_stay_rating: rating || null, post_stay_review: review || null },
+    ),
+    onSuccess: (res) => {
+      refresh();
+      if (res.changed) showUndoToast("נשמר", res.undo, { onUndone: refresh });
+      else toast.success("נשמר");
     },
-    onSuccess: () => { qc.invalidateQueries({ queryKey: ["hotels"] }); toast.success("נשמר"); },
+    onError: (e: Error) => toast.error(e.message),
   });
+  const submit = async () => {
+    if (!assertOnline()) return;
+    const keys = emptiedFields({ post_stay_review: hotel.post_stay_review }, { post_stay_review: review || null });
+    if (await emptied.check(keys)) save.mutate();
+  };
   return (
     <div className="mt-3 pt-3 border-t border-border/60">
+      {emptied.dialog}
       <div className="text-xs text-muted-foreground mb-1">דירוג לאחר השהות</div>
       <div className="flex gap-1 text-lg">
         {[1, 2, 3, 4, 5].map((n) => (
@@ -1977,7 +2067,7 @@ function PostStayForm({ hotel }: { hotel: Hotel }) {
       </div>
       <textarea rows={2} value={review} onChange={(e) => setReview(e.target.value)}
         placeholder="סקירה..." className="w-full mt-1 rounded-lg bg-background border border-input px-2 py-1 text-sm min-h-[50px]" />
-      <button onClick={() => save.mutate()} className="mt-1 text-xs text-[color:var(--accent)] min-h-0 h-auto p-0">שמור דירוג</button>
+      <button onClick={() => void submit()} disabled={save.isPending} className="mt-1 inline-flex min-h-11 items-center text-xs text-[color:var(--accent)] p-0">שמור דירוג</button>
     </div>
   );
 }
