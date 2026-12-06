@@ -3,6 +3,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { useActiveTripId } from "@/hooks/use-active-trip";
 import { useActiveVersion } from "@/hooks/use-versions";
 import { todayLocal } from "@/lib/format";
+import { dayEntriesKey } from "@/lib/day-entries-cache";
 import type { GeoEntry } from "@/lib/day-suggest";
 import type { Tables } from "@/integrations/supabase/types";
 
@@ -111,7 +112,7 @@ export function settingsQuery(tripId: string) {
 
 export function dayEntriesQuery(dayId: string) {
   return queryOptions({
-    queryKey: ["day-entries", dayId],
+    queryKey: dayEntriesKey(dayId),
     queryFn: async () => {
       const { data, error } = await supabase
         .from("day_entries")
