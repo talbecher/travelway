@@ -17,6 +17,8 @@ import { ClientOnly } from "@/components/ClientOnly";
 import { DayDocumentsRow } from "@/components/DayDocuments";
 import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
 import { insertDayEntry, resortDayByTime } from "@/lib/day-entry-insert";
+import { writeDisplayOrders } from "@/lib/day-order-write";
+import { dayEntriesKey, planReorder, setDayEntriesOptimistic, withEntryPatch, withTimeEdit } from "@/lib/day-entries-cache";
 import { sortByTimeKeepingFixed, timeToMinutes } from "@/lib/day-insert-order";
 import {
   dayHotelAnchors,
@@ -253,7 +255,14 @@ function DayDetail() {
   const [entryType, setEntryType] = useState<EntryType | null>(null);
   const [editEntry, setEditEntry] = useState<EntryRow | null>(null);
   const [editLocationEntry, setEditLocationEntry] = useState<EntryRow | null>(null);
-  const [detailsFor, setDetailsFor] = useState<EntryRow | null>(null);
+  // The stop sheet holds only the stop's id; the stop itself is read live from the day query, so
+  // every change (time, location, description, visit, link) shows at once without reopening.
+  const [detailsForId, setDetailsForId] = useState<string | null>(null);
+  const detailsFor = useMemo(
+    () => (detailsForId ? entries.find((x) => x.id === detailsForId) ?? null : null),
+    [detailsForId, entries],
+  );
+  const setDetailsFor = useCallback((e: EntryRow | null) => setDetailsForId(e?.id ?? null), []);
   const [movingEntry, setMovingEntry] = useState<EntryRow | null>(null);
   const [noteOpen, setNoteOpen] = useState(false);
   const [navigateOpen, setNavigateOpen] = useState(false);
@@ -272,6 +281,13 @@ function DayDetail() {
   const { unlink: unlinkStopRec, relink: relinkStopRec } = useUnlinkStopRec();
   // The stop the open sheet just unlinked (its in-sheet "בטל").
   const [unlinkedFrom, setUnlinkedFrom] = useState<{ entryId: string; recId: string; name: string } | null>(null);
+  // The open stop was deleted (here, by undo, or elsewhere): close its sheet.
+  useEffect(() => {
+    if (detailsForId && !isLoading && !detailsFor) {
+      setDetailsForId(null);
+      setUnlinkedFrom(null);
+    }
+  }, [detailsForId, detailsFor, isLoading]);
   const { ask: askChoice, dialog: choiceDialog } = useChoiceDialog();
   const tripId = useActiveTripId();
   const baseCurrency = useBaseCurrency();
@@ -388,23 +404,37 @@ function DayDetail() {
     onError: (e: Error) => toast.error(e.message),
   });
 
+  /**
+   * Puts the day in `orderIds` order: the new order shows at once (cache), then only the rows
+   * that moved are written (writeDisplayOrders: from the end back, stopping at the first error).
+   * On failure the previous order comes back, "הסדר לא נשמר" is shown, the day is refetched and
+   * the error is rethrown. Success refetches in the background; identical rows keep the view.
+   */
+  async function saveDayOrder(orderIds: string[]): Promise<void> {
+    const rows = qc.getQueryData<EntryRow[]>(dayEntriesKey(dayId)) ?? (rawEntries as EntryRow[]);
+    const plan = planReorder(rows, orderIds);
+    if (plan.updates.length === 0) return;
+    const rollback = setDayEntriesOptimistic<EntryRow>(qc, dayId, () => plan.rows);
+    try {
+      await writeDisplayOrders(plan.updates, supabase);
+    } catch (e) {
+      rollback();
+      toast.error("הסדר לא נשמר", { description: e instanceof Error ? e.message : (e as { message?: string })?.message });
+      refreshEntries();
+      throw e;
+    }
+    refreshEntries();
+  }
+
   const applyOptimalOrder = useMutation({
-    mutationFn: async (order: EntryRow[]) => {
-      assertOnline();
-      await Promise.all(
-        order.map((entry, idx) =>
-          supabase.from("day_entries").update({ display_order: idx }).eq("id", entry.id)
-        )
-      );
-    },
+    mutationFn: async (order: EntryRow[]) => saveDayOrder(order.map((e) => e.id)),
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
-      qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
       setShowOptimizePreview(false);
       setZigzagDismissed(true);
       toast.success("✅ המסלול סודר מחדש לפי מרחקים");
     },
-    onError: (e: Error) => toast.error(e.message),
+    // saveDayOrder already put the order back and said "הסדר לא נשמר".
+    onError: () => {},
   });
 
   const moveEntry = useMutation({
@@ -427,15 +457,9 @@ function DayDetail() {
 
 
   const reorder = useMutation({
-    mutationFn: async (rows: { id: string; display_order: number }[]) => {
-      await Promise.all(
-        rows.map((r) =>
-          supabase.from("day_entries").update({ display_order: r.display_order }).eq("id", r.id)
-        )
-      );
-    },
-    onSuccess: () => qc.invalidateQueries({ queryKey: ["day-entries", dayId] }),
-    onError: (e: Error) => toast.error(e.message),
+    mutationFn: saveDayOrder,
+    // saveDayOrder already put the order back and said "הסדר לא נשמר".
+    onError: () => {},
   });
 
   // "Sort by time" (inside sort mode): every timed stop (lodging and booked included)
@@ -524,8 +548,9 @@ function DayDetail() {
     const oldIndex = entries.findIndex((x) => x.id === active.id);
     const newIndex = entries.findIndex((x) => x.id === over.id);
     if (oldIndex < 0 || newIndex < 0) return;
+    if (!assertOnline()) return;
     const next = arrayMove(entries, oldIndex, newIndex);
-    reorder.mutate(next.map((r, i) => ({ id: r.id, display_order: i })));
+    reorder.mutate(next.map((r) => r.id));
   }
 
   /** Adds already-saved recommendations to this day; skips ones already linked. */
@@ -565,9 +590,11 @@ function DayDetail() {
     return { added, skipped, failed };
   }
 
-  /** "נתק המלצה" in the stop sheet; the open sheet's copy of the stop follows (and its undo). */
+  /** "נתק המלצה" in the stop sheet: the cached stop follows at once (and its undo). */
   const followDetails = (entryId: string) => (linkedId: string | null) =>
-    setDetailsFor((prev) => (prev && prev.id === entryId ? { ...prev, linked_recommendation_id: linkedId } : prev));
+    qc.setQueryData<EntryRow[]>(dayEntriesKey(dayId), (rows) =>
+      rows ? withEntryPatch(rows, entryId, { linked_recommendation_id: linkedId }) : rows,
+    );
   function unlinkDetailsStop(entry: EntryRow) {
     const recId = entry.linked_recommendation_id;
     if (!recId) return;
@@ -2035,7 +2062,11 @@ function DayDetail() {
             type="button"
             disabled={applyOptimalOrder.isPending}
             className="day-order-confirm w-full h-12 rounded-xl bg-accent text-white text-[14px] font-medium disabled:opacity-50"
-            onClick={() => applyOptimalOrder.mutate(optimize.optimalOrder)}
+            onClick={() => {
+              // Offline: say so and stop (no success toast after it).
+              if (!assertOnline()) return;
+              applyOptimalOrder.mutate(optimize.optimalOrder);
+            }}
           >
             {applyOptimalOrder.isPending ? "מעדכן…" : "✅ אשר ועדכן סדר"}
           </button>
@@ -2439,7 +2470,9 @@ function EntryDetails({
   const qc = useQueryClient();
   const [editingTime, setEditingTime] = useState(false);
   const [timeDraft, setTimeDraft] = useState(entry.time_of_day ?? "");
-  useEffect(() => { setTimeDraft(entry.time_of_day ?? ""); setEditingTime(false); }, [entry.id, entry.time_of_day]);
+  // A different stop resets the editor; the draft is taken from the live time when editing starts.
+  useEffect(() => { setTimeDraft(entry.time_of_day ?? ""); setEditingTime(false); }, [entry.id]);
+  const startEditTime = () => { setTimeDraft(entry.time_of_day ?? ""); setEditingTime(true); };
   const [savingTime, setSavingTime] = useState(false);
   const timeGuard = useEmptiedGuard();
   // An open time editor with a changed value guards the sheet against closing.
@@ -2452,25 +2485,42 @@ function EntryDetails({
     if (!(await timeGuard.check(emptiedFields({ time_of_day: before }, { time_of_day: v })))) return;
     if (!assertOnline()) return;
     setSavingTime(true);
+    const entryId = entry.id;
     const refresh = () => {
-      qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
+      qc.invalidateQueries({ queryKey: dayEntriesKey(dayId) });
       qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
     };
+    // Optimistic: the new time, and the day's new order by time (withTimeEdit uses the same
+    // planResortByTime as resortDayByTime), show at once in the sheet and the list.
+    const rollback = setDayEntriesOptimistic<EntryRow>(qc, dayId, (rows) => withTimeEdit(rows, entryId, v));
+    setEditingTime(false);
+    let res: Awaited<ReturnType<typeof updateWithUndo>>;
     try {
-      const res = await updateWithUndo("day_entries", entry.id, { time_of_day: before }, { time_of_day: v });
-      await resortAfterTimeEdit(dayId, entry.id, before, v);
-      refresh();
-      setEditingTime(false);
-      // The sheet stays open, so its own "בטל" row (SheetUndoBar) carries the undo too.
-      showUndoToast("⏰ שעה עודכנה", async () => {
-        await res.undo();
-        await resortAfterTimeEdit(dayId, entry.id, v, before);
-      }, { onUndone: refresh });
+      res = await updateWithUndo("day_entries", entryId, { time_of_day: before }, { time_of_day: v });
     } catch (e) {
-      toast.error(e instanceof Error ? e.message : "שגיאה");
-    } finally {
+      rollback();
+      setTimeDraft(v ?? "");
+      setEditingTime(true);
+      toast.error(`השעה לא נשמרה: ${e instanceof Error ? e.message : (e as { message?: string })?.message ?? "שגיאה"}`);
+      refresh();
       setSavingTime(false);
+      return;
     }
+    await resortAfterTimeEdit(dayId, entryId, before, v);
+    refresh();
+    setSavingTime(false);
+    // The sheet stays open, so its own "בטל" row (SheetUndoBar) carries the undo too.
+    showUndoToast("⏰ שעה עודכנה", async () => {
+      const undoRollback = setDayEntriesOptimistic<EntryRow>(qc, dayId, (rows) => withTimeEdit(rows, entryId, before));
+      try {
+        await res.undo();
+      } catch (e) {
+        undoRollback();
+        refresh();
+        throw e;
+      }
+      await resortAfterTimeEdit(dayId, entryId, v, before);
+    }, { onUndone: refresh });
   }
   const tint = TYPE_COLOR[entry.entry_type] ?? "var(--chart-6)";
   const pinColor = TYPE_PIN_COLOR[entry.entry_type] ?? "#6C63FF";
@@ -2563,7 +2613,7 @@ function EntryDetails({
         ) : entry.time_of_day ? (
           <button
             type="button"
-            onClick={() => setEditingTime(true)}
+            onClick={startEditTime}
             className="inline-flex items-center text-[12px] font-semibold tabular-nums px-2 py-1 rounded-full bg-muted text-foreground hover:bg-muted/70"
             dir="ltr"
             aria-label="ערוך שעה"
@@ -2573,7 +2623,7 @@ function EntryDetails({
         ) : (
           <button
             type="button"
-            onClick={() => setEditingTime(true)}
+            onClick={startEditTime}
             className="inline-flex items-center text-[12px] text-[color:var(--accent)] hover:underline"
           >
             + הוסף שעה

@@ -8,6 +8,7 @@ import {
   type DayOrderEntry,
   type InsertPlan,
 } from "@/lib/day-insert-order";
+import { writeDisplayOrders } from "@/lib/day-order-write";
 
 async function readDayOrder(dayId: string): Promise<DayOrderEntry[]> {
   const { data, error } = await supabase
@@ -33,13 +34,7 @@ async function applyPlanAndInsert(
 ): Promise<string> {
   // Shift from the end backwards, one row at a time: if a write fails midway the
   // existing rows still keep their relative order (a gap, never a tie).
-  for (const u of [...plan.updates].sort((a, b) => b.display_order - a.display_order)) {
-    const { error } = await supabase
-      .from("day_entries")
-      .update({ display_order: u.display_order })
-      .eq("id", u.id);
-    if (error) throw error;
-  }
+  await writeDisplayOrders(plan.updates, supabase);
 
   const { data, error } = await supabase
     .from("day_entries")
@@ -71,17 +66,11 @@ export type ResortResult = { changed: boolean; moved: string[] };
  * only for rows whose position changed, one row at a time from the end backwards, stopping at
  * the first error. An already-sorted day causes no writes. Used by the "מיין לפי שעה" button,
  * after a time edit and after a chat proposal is applied. Manual drag and "sort by distance"
- * do not call it.
+ * do not call it, but they write through the same writeDisplayOrders.
  */
 export async function resortDayByTime(dayId: string): Promise<ResortResult> {
   const plan = planResortByTime(await readDayOrder(dayId));
-  for (const u of plan.updates) {
-    const { error } = await supabase
-      .from("day_entries")
-      .update({ display_order: u.display_order })
-      .eq("id", u.id);
-    if (error) throw error;
-  }
+  await writeDisplayOrders(plan.updates, supabase);
   return { changed: plan.updates.length > 0, moved: plan.moved };
 }
 
