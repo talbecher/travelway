@@ -75,7 +75,7 @@ const TABS: { key: Tab; label: string; hint: string }[] = [
 ];
 
 /** Dates of itinerary days that contain a flight entry (read-only). */
-function useFlightDates(): ReadonlySet<string> {
+export function useFlightDates(): ReadonlySet<string> {
   const tripId = useActiveTripId();
   const { version } = useActiveVersion(tripId);
   const { data } = useQuery({
