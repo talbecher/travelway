@@ -236,3 +236,82 @@ export function safeFileNamePart(s: string | null | undefined, fallback = "טי�
 export function exportFileName(tripTitle: string | null | undefined, todayIso: string, ext: "csv" | "xlsx"): string {
   return `TravelWay-${safeFileNamePart(tripTitle)}-הוצאות-${todayIso.slice(0, 10)}.${ext}`;
 }
+
+// ---------------------------------------------------------------- share MIME
+
+/**
+ * MIME type of the exported file. Exactly "text/csv", with no parameters:
+ * Chrome's Web Share checks a file's type against a fixed allow-list by exact
+ * string, so "text/csv;charset=utf-8" is refused (share() rejects with
+ * NotAllowedError) even though canShare() said yes. UTF-8 is carried by the BOM.
+ */
+export const CSV_MIME = "text/csv";
+
+// ---------------------------------------------------------------- preview
+
+/** Column of the classification label (see exportHeaders). */
+export const CLASS_COL = 11;
+/** Most rows the on-screen preview shows; the file always has all of them. */
+export const PREVIEW_LIMIT = 200;
+
+export type ExportPreview = {
+  fileName: string;
+  headers: string[];
+  /** Expense rows shown on screen (at most `limit`), exactly as in the file. */
+  rows: ExportCell[][];
+  /** The file's last row (total). */
+  summary: ExportCell[];
+  /** Expense rows in the file (summary row excluded). */
+  count: number;
+  /** Expense rows in the file that the preview does not show. */
+  hiddenCount: number;
+  total: number;
+  /** Sum of the rows classified "שולם מראש". */
+  prepaidTotal: number;
+};
+
+/** Screen model of the file, read off the very rows that make the CSV (no second calculation). */
+export function buildPreview(table: ExportTable, fileName: string, limit = PREVIEW_LIMIT): ExportPreview {
+  const body = table.rows.slice(0, -1);
+  const summary = table.rows[table.rows.length - 1] ?? [];
+  let prepaid = 0;
+  for (const r of body) {
+    const a = r[AMOUNT_COL];
+    if (r[CLASS_COL] === CLASS_LABELS.prepaid && typeof a === "number") prepaid += a;
+  }
+  const shown = body.slice(0, Math.max(0, limit));
+  return {
+    fileName,
+    headers: table.headers,
+    rows: shown,
+    summary,
+    count: body.length,
+    hiddenCount: body.length - shown.length,
+    total: table.total,
+    prepaidTotal: roundTo(prepaid, 2),
+  };
+}
+
+/** Text shown in a preview cell: the same value the CSV holds, unescaped. */
+export function previewCell(v: ExportCell): string {
+  return v == null ? "" : typeof v === "number" ? (Number.isFinite(v) ? String(v) : "") : v;
+}
+
+// ---------------------------------------------------------------- TSV (clipboard)
+
+/**
+ * One tab-separated field for pasting into Google Sheets / Excel: numbers plain,
+ * tabs and line breaks become spaces (a paste would split the row), and text
+ * that starts like a formula gets the same leading apostrophe as the CSV.
+ */
+export function tsvField(v: ExportCell): string {
+  if (v == null) return "";
+  if (typeof v === "number") return Number.isFinite(v) ? String(v) : "";
+  const s = v.replace(/\r\n|[\t\r\n]/g, " ");
+  return FORMULA_START.test(v) ? `'${s}` : s;
+}
+
+/** Header + rows as tab-separated text (no BOM), LF line ends. */
+export function toTsv(headers: readonly string[], rows: readonly ExportCell[][]): string {
+  return [headers, ...rows].map((r) => r.map(tsvField).join("\t")).join("\n");
+}
