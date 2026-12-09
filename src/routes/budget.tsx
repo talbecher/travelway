@@ -130,7 +130,8 @@ function Budget() {
       />
 
       {confirmDialog}
-      <BottomSheet open={exportOpen} onOpenChange={setExportOpen} title="ייצוא הוצאות">
+      {/* handleOnly: scrolling the preview table sideways or down must not close the sheet. */}
+      <BottomSheet open={exportOpen} onOpenChange={setExportOpen} title="ייצוא הוצאות" handleOnly>
         <ExpenseExportSheet
           expenses={loadedExpenses}
           trip={trip}

@@ -2,6 +2,11 @@
 import { describe, expect, test } from "bun:test";
 import {
   buildExportTable,
+  buildPreview,
+  CSV_MIME,
+  previewCell,
+  toTsv,
+  tsvField,
   classifyExpense,
   csvField,
   CSV_BOM,
@@ -156,4 +161,51 @@ describe("file name", () => {
 describe("formatDmy", () => {
   test("ISO date", () => expect(formatDmy("2026-01-05")).toBe("05/01/2026"));
   test("invalid", () => expect(formatDmy("x")).toBe(""));
+});
+
+describe("CSV_MIME", () => {
+  test("no parameters (Chrome's share allow-list compares the exact type)", () => expect(CSV_MIME).toBe("text/csv"));
+});
+
+describe("buildPreview — screen model from the file rows", () => {
+  const many = Array.from({ length: 205 }, (_, i) =>
+    ex({ id: `m${String(i).padStart(3, "0")}`, date: i < 5 ? "2026-09-01" : "2026-11-18", ils: 10, category: i < 5 ? "transport" : "food" }),
+  );
+  const table = buildExportTable(many, ctx);
+  const p = buildPreview(table, "f.csv");
+
+  test("count excludes the summary row", () => expect(p.count).toBe(205));
+  test("cut at 200, with the rest counted", () => {
+    expect(p.rows).toHaveLength(200);
+    expect(p.hiddenCount).toBe(5);
+  });
+  test("rows are the very file rows", () => {
+    expect(p.rows[0]).toBe(table.rows[0]);
+    expect(p.summary).toBe(table.rows[table.rows.length - 1]);
+  });
+  test("total and prepaid total", () => {
+    expect(p.total).toBe(2050);
+    expect(p.prepaidTotal).toBe(50);
+  });
+  test("small file: nothing hidden, prepaid 0", () => {
+    const q = buildPreview(buildExportTable([ex({ id: "z", date: "2026-11-18", ils: 7.5 })], ctx), "g.csv");
+    expect(q).toMatchObject({ count: 1, hiddenCount: 0, total: 7.5, prepaidTotal: 0, fileName: "g.csv" });
+  });
+  test("custom limit", () => expect(buildPreview(table, "f.csv", 3).rows).toHaveLength(3));
+  test("cells shown as in the file", () => {
+    expect(previewCell(null)).toBe("");
+    expect(previewCell(-50)).toBe("-50");
+    expect(previewCell('a, "b"')).toBe('a, "b"');
+  });
+});
+
+describe("toTsv — clipboard for Google Sheets", () => {
+  test("tabs, no BOM, numbers plain (negative too)", () => {
+    expect(toTsv(["א", "ב"], [["x", -50], [null, 1234.5]])).toBe("א\tב\nx\t-50\n\t1234.5");
+  });
+  test("tabs and line breaks inside text become spaces", () => expect(tsvField("a\tb\r\nc\nd")).toBe("a b c d"));
+  test("formula-looking text is neutralised, numbers are not", () => {
+    expect(tsvField("=SUM(A1)")).toBe("'=SUM(A1)");
+    expect(tsvField(-50)).toBe("-50");
+  });
 });

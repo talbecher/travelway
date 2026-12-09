@@ -1,12 +1,46 @@
 /**
- * Save a generated file on the device: the system share sheet when it can take
- * files (iOS Safari, Android), otherwise a normal download through a Blob URL
- * and a temporary <a download>. Browser-only; call it from a click handler so
- * the share sheet has the user activation it needs.
+ * Hand a generated file to the device. Browser-only; call the actions from a
+ * click handler so the share sheet has the user activation it needs.
+ *
+ * There is no "open in another app" here on purpose: a web page cannot pass a
+ * file to Sheets/Excel except through the share sheet. Opening a CSV Blob URL
+ * (window.open or <a target="_blank">) only downloads it again in Chromium,
+ * the same as "save".
  */
-export type SaveResult = "shared" | "downloaded" | "cancelled";
+export type ShareResult = "shared" | "cancelled";
 
-function download(blob: Blob, fileName: string) {
+/** Wraps the bytes as a File (the share sheet takes files, not blobs); null where File is missing. */
+export function makeFile(blob: Blob, fileName: string): File | null {
+  try {
+    return new File([blob], fileName, { type: blob.type });
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the system share sheet accepts this file (iOS Safari, Android Chrome). */
+export function canShareFile(file: File | null): file is File {
+  if (!file || typeof navigator === "undefined" || !navigator.share || !navigator.canShare) return false;
+  try {
+    return navigator.canShare({ files: [file] });
+  } catch {
+    return false;
+  }
+}
+
+/** Opens the share sheet. Closing it is "cancelled", not an error; anything else throws. */
+export async function shareFile(file: File, title?: string): Promise<ShareResult> {
+  try {
+    await navigator.share({ files: [file], title: title ?? file.name });
+    return "shared";
+  } catch (e) {
+    if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
+    throw e;
+  }
+}
+
+/** A normal download through a Blob URL and a temporary <a download>. */
+export function downloadFile(blob: Blob, fileName: string): void {
   const url = URL.createObjectURL(blob);
   const a = document.createElement("a");
   a.href = url;
@@ -20,36 +54,7 @@ function download(blob: Blob, fileName: string) {
   setTimeout(() => URL.revokeObjectURL(url), 30_000);
 }
 
-/**
- * Shares or downloads `blob` as `fileName`. A user closing the share sheet is
- * "cancelled", not an error. Any other share failure falls back to a download;
- * only a failed download throws.
- */
-export async function saveOrShareFile(blob: Blob, fileName: string, title?: string): Promise<SaveResult> {
-  const nav = typeof navigator !== "undefined" ? navigator : undefined;
-  let file: File | null = null;
-  try {
-    file = new File([blob], fileName, { type: blob.type });
-  } catch {
-    file = null;
-  }
-  if (file && nav?.canShare && nav.share) {
-    let canShare = false;
-    try {
-      canShare = nav.canShare({ files: [file] });
-    } catch {
-      canShare = false;
-    }
-    if (canShare) {
-      try {
-        await nav.share({ files: [file], title: title ?? fileName });
-        return "shared";
-      } catch (e) {
-        if (e instanceof DOMException && e.name === "AbortError") return "cancelled";
-        // NotAllowedError / unsupported type etc.: fall back to a download below.
-      }
-    }
-  }
-  download(blob, fileName);
-  return "downloaded";
+/** Whether the async clipboard can take text here (secure context, supported browser). */
+export function canCopyText(): boolean {
+  return typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
 }
