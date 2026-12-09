@@ -1,6 +1,6 @@
 import { createFileRoute } from "@tanstack/react-router";
 import { useState } from "react";
-import { Plus, Settings } from "lucide-react";
+import { Download, Plus, Settings } from "lucide-react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useTrip, useExpenses, useSettings } from "@/hooks/use-trip";
@@ -24,6 +24,7 @@ import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { openQuickExpense } from "@/components/GlobalFab";
 import { BudgetOverview } from "@/components/budget/BudgetOverview";
+import { ExpenseExportSheet } from "@/components/budget/ExpenseExportSheet";
 
 export const Route = createFileRoute("/budget")({
   head: () => ({ meta: [
@@ -53,9 +54,11 @@ type Expense = {
 
 function Budget() {
   const { data: trip } = useTrip();
-  const { data: expenses = [], isLoading } = useExpenses();
+  const { data: loadedExpenses, isLoading } = useExpenses();
+  const expenses = loadedExpenses ?? [];
   const base = useBaseCurrency();
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
   const [editExpense, setEditExpense] = useState<Expense | null>(null);
   const qc = useQueryClient();
 
@@ -80,6 +83,10 @@ function Budget() {
       <header className="flex items-center justify-between gap-2 shrink-0">
         <h1>תקציב</h1>
         <div className="flex items-center gap-2">
+          {/* Export is read-only: it builds a file from the expenses already loaded. */}
+          <button onClick={() => setExportOpen(true)} aria-label="ייצוא הוצאות לקובץ" className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
+            <Download size={18} />
+          </button>
           {/* Budget settings are only reachable from this page (the app bar has none). */}
           <button onClick={() => setSettingsOpen(true)} aria-label="הגדרות תקציב" className="w-11 h-11 rounded-full border border-border flex items-center justify-center min-h-0">
             <Settings size={18} />
@@ -123,6 +130,15 @@ function Budget() {
       />
 
       {confirmDialog}
+      <BottomSheet open={exportOpen} onOpenChange={setExportOpen} title="ייצוא הוצאות">
+        <ExpenseExportSheet
+          expenses={loadedExpenses}
+          trip={trip}
+          baseCurrency={base}
+          onDone={() => setExportOpen(false)}
+        />
+      </BottomSheet>
+
       <BottomSheet open={settingsOpen} onOpenChange={setSettingsOpen} title="הגדרות תקציב">
         <BudgetSettings onDone={() => setSettingsOpen(false)} />
       </BottomSheet>
