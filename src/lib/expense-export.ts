@@ -249,52 +249,120 @@ export const CSV_MIME = "text/csv";
 
 // ---------------------------------------------------------------- preview
 
+/** Column indexes in exportHeaders used by the screen list. */
+export const DATE_COL = 0;
+export const CITY_COL = 2;
+export const CATEGORY_COL = 3;
+export const DESC_COL = 4;
+export const PLACE_COL = 5;
+export const FOREIGN_COL = 7;
+export const CURRENCY_COL = 8;
+export const LINKED_COL = 10;
 /** Column of the classification label (see exportHeaders). */
 export const CLASS_COL = 11;
-/** Most rows the on-screen preview shows; the file always has all of them. */
-export const PREVIEW_LIMIT = 200;
+
+/** Order of the groups on screen. */
+export const GROUP_ORDER: readonly ExpenseClass[] = ["prepaid", "during", "after"];
+
+export type PreviewItem = {
+  /** Line 1: the description, else the place, the linked name or the category. */
+  title: string;
+  /** Base-currency amount, as in the file. */
+  amount: number;
+  /** Line 2: "DD.MM · קטגוריה · עיר", empty parts left out. */
+  meta: string;
+  /** Original amount in the foreign currency (e.g. "¥2,500"), or null. */
+  foreign: string | null;
+};
+
+export type PreviewGroup = { cls: ExpenseClass; label: string; total: number; items: PreviewItem[] };
 
 export type ExportPreview = {
   fileName: string;
-  headers: string[];
-  /** Expense rows shown on screen (at most `limit`), exactly as in the file. */
-  rows: ExportCell[][];
-  /** The file's last row (total). */
-  summary: ExportCell[];
   /** Expense rows in the file (summary row excluded). */
   count: number;
-  /** Expense rows in the file that the preview does not show. */
-  hiddenCount: number;
   total: number;
-  /** Sum of the rows classified "שולם מראש". */
-  prepaidTotal: number;
+  /** Non-empty groups, in GROUP_ORDER. */
+  groups: PreviewGroup[];
 };
 
-/** Screen model of the file, read off the very rows that make the CSV (no second calculation). */
-export function buildPreview(table: ExportTable, fileName: string, limit = PREVIEW_LIMIT): ExportPreview {
-  const body = table.rows.slice(0, -1);
-  const summary = table.rows[table.rows.length - 1] ?? [];
-  let prepaid = 0;
-  for (const r of body) {
-    const a = r[AMOUNT_COL];
-    if (r[CLASS_COL] === CLASS_LABELS.prepaid && typeof a === "number") prepaid += a;
+const text = (v: ExportCell): string => (typeof v === "string" ? v.replace(/\s+/g, " ").trim() : "");
+
+/**
+ * Amount with the currency symbol first ("₪44,417", "₪52.30", "-¥2,500"),
+ * grouped with commas. Whole amounts have no decimals; others get `digits`
+ * (0 = whole units).
+ */
+export function formatAmount(n: number, currency: string | null | undefined, digits = 2): string {
+  const code = (currency || "ILS").toUpperCase();
+  const v = roundTo(n, digits);
+  try {
+    return new Intl.NumberFormat("en-US", {
+      style: "currency",
+      currency: code,
+      currencyDisplay: "narrowSymbol",
+      minimumFractionDigits: Number.isInteger(v) ? 0 : digits,
+      maximumFractionDigits: digits,
+    }).format(v);
+  } catch {
+    return `${v.toLocaleString("en-US", { maximumFractionDigits: digits })} ${code}`;
   }
-  const shown = body.slice(0, Math.max(0, limit));
+}
+
+/** "28/11/2026" -> "28.11"; "" otherwise. */
+export function shortDate(dmy: ExportCell): string {
+  const m = /^(\d{2})\/(\d{2})\//.exec(text(dmy));
+  return m ? `${m[1]}.${m[2]}` : "";
+}
+
+/** Joins the non-empty parts with " · " (no stray separators). */
+export function joinMeta(parts: readonly (string | null | undefined)[]): string {
+  return parts.map((p) => (p ?? "").trim()).filter(Boolean).join(" · ");
+}
+
+/** One file row as a list item. */
+export function previewItem(r: readonly ExportCell[]): PreviewItem {
+  const category = text(r[CATEGORY_COL]);
+  const title = text(r[DESC_COL]) || text(r[PLACE_COL]) || text(r[LINKED_COL]) || category;
+  const amount = typeof r[AMOUNT_COL] === "number" ? (r[AMOUNT_COL] as number) : 0;
+  const f = r[FOREIGN_COL];
+  const cur = text(r[CURRENCY_COL]);
   return {
-    fileName,
-    headers: table.headers,
-    rows: shown,
-    summary,
-    count: body.length,
-    hiddenCount: body.length - shown.length,
-    total: table.total,
-    prepaidTotal: roundTo(prepaid, 2),
+    title,
+    amount,
+    // The category is left out when it is already the title.
+    meta: joinMeta([shortDate(r[DATE_COL]), category === title ? "" : category, text(r[CITY_COL])]),
+    foreign: typeof f === "number" && cur ? formatAmount(f, cur) : null,
   };
 }
 
-/** Text shown in a preview cell: the same value the CSV holds, unescaped. */
-export function previewCell(v: ExportCell): string {
-  return v == null ? "" : typeof v === "number" ? (Number.isFinite(v) ? String(v) : "") : v;
+/**
+ * Screen model of the file, read off the very rows that make the CSV (no
+ * second calculation): items grouped by classification, with a total per group.
+ */
+export function buildPreview(table: ExportTable, fileName: string): ExportPreview {
+  const body = table.rows.slice(0, -1);
+  const byClass = new Map<ExpenseClass, PreviewGroup>();
+  const clsOf = new Map(GROUP_ORDER.map((c) => [CLASS_LABELS[c], c] as const));
+  for (const r of body) {
+    const cls = clsOf.get(text(r[CLASS_COL])) ?? "during";
+    let g = byClass.get(cls);
+    if (!g) byClass.set(cls, (g = { cls, label: CLASS_LABELS[cls], total: 0, items: [] }));
+    const item = previewItem(r);
+    g.items.push(item);
+    g.total += item.amount;
+  }
+  const groups = GROUP_ORDER.flatMap((c) => {
+    const g = byClass.get(c);
+    return g ? [{ ...g, total: roundTo(g.total, 2) }] : [];
+  });
+  return { fileName, count: body.length, total: table.total, groups };
+}
+
+/** "255 תנועות · סה״כ ₪44,417" (whole units). */
+export function previewSummary(p: Pick<ExportPreview, "count" | "total">, currency: string | null | undefined): string {
+  const n = p.count === 1 ? "תנועה אחת" : `${p.count} תנועות`;
+  return `${n} · סה״כ ${formatAmount(p.total, currency, 0)}`;
 }
 
 // ---------------------------------------------------------------- TSV (clipboard)

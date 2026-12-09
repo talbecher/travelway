@@ -4,7 +4,11 @@ import {
   buildExportTable,
   buildPreview,
   CSV_MIME,
-  previewCell,
+  formatAmount,
+  joinMeta,
+  previewItem,
+  previewSummary,
+  shortDate,
   toTsv,
   tsvField,
   classifyExpense,
@@ -167,35 +171,71 @@ describe("CSV_MIME", () => {
   test("no parameters (Chrome's share allow-list compares the exact type)", () => expect(CSV_MIME).toBe("text/csv"));
 });
 
-describe("buildPreview — screen model from the file rows", () => {
-  const many = Array.from({ length: 205 }, (_, i) =>
-    ex({ id: `m${String(i).padStart(3, "0")}`, date: i < 5 ? "2026-09-01" : "2026-11-18", ils: 10, category: i < 5 ? "transport" : "food" }),
-  );
-  const table = buildExportTable(many, ctx);
+describe("buildPreview — grouped list from the file rows", () => {
+  const expenses = [
+    ex({ id: "a", date: "2026-09-01", ils: 4200.4, category: "transport", description: "טיסות" }),
+    ex({ id: "b", date: "2026-11-18", ils: 30, description: "קפה" }),
+    ex({ id: "c", date: "2026-11-19", ils: 52.3, foreign: 2500, currency: "jpy", description: "ראמן\nטוב", rec: "r1" }),
+    ex({ id: "d", date: "2026-11-20", ils: 900, category: "accommodation", hotel: "h1" }),
+    ex({ id: "e", date: "2026-11-25", ils: 12, category: "other", location: "Narita" }),
+  ];
+  const table = buildExportTable(expenses, { ...ctx, today: "2026-11-30" });
   const p = buildPreview(table, "f.csv");
 
-  test("count excludes the summary row", () => expect(p.count).toBe(205));
-  test("cut at 200, with the rest counted", () => {
-    expect(p.rows).toHaveLength(200);
-    expect(p.hiddenCount).toBe(5);
+  test("count and total come from the file", () => {
+    expect(p).toMatchObject({ fileName: "f.csv", count: 5, total: table.total });
   });
-  test("rows are the very file rows", () => {
-    expect(p.rows[0]).toBe(table.rows[0]);
-    expect(p.summary).toBe(table.rows[table.rows.length - 1]);
+  test("groups in order prepaid → during → after, each with its total", () => {
+    expect(p.groups.map((g) => [g.label, g.items.length, g.total])).toEqual([
+      ["שולם מראש", 1, 4200.4],
+      ["במהלך הטיול", 3, 982.3],
+      ["אחרי הטיול", 1, 12],
+    ]);
   });
-  test("total and prepaid total", () => {
-    expect(p.total).toBe(2050);
-    expect(p.prepaidTotal).toBe(50);
+  test("group totals add up to the file total", () => {
+    expect(p.groups.reduce((s, g) => s + g.total, 0)).toBeCloseTo(p.total, 6);
   });
-  test("small file: nothing hidden, prepaid 0", () => {
+  test("empty groups are left out", () => {
     const q = buildPreview(buildExportTable([ex({ id: "z", date: "2026-11-18", ils: 7.5 })], ctx), "g.csv");
-    expect(q).toMatchObject({ count: 1, hiddenCount: 0, total: 7.5, prepaidTotal: 0, fileName: "g.csv" });
+    expect(q.groups.map((g) => g.cls)).toEqual(["during"]);
+    expect(q.groups[0].total).toBe(7.5);
   });
-  test("custom limit", () => expect(buildPreview(table, "f.csv", 3).rows).toHaveLength(3));
-  test("cells shown as in the file", () => {
-    expect(previewCell(null)).toBe("");
-    expect(previewCell(-50)).toBe("-50");
-    expect(previewCell('a, "b"')).toBe('a, "b"');
+  test("line 2: date · category · city, foreign amount apart", () => {
+    const ramen = p.groups[1].items[1];
+    expect(ramen).toEqual({ title: "ראמן טוב", amount: 52.3, meta: "19.11 · אוכל · Kyoto", foreign: "¥2,500" });
+  });
+  test("line 2 without a city has no stray separators", () => {
+    const flight = p.groups[0].items[0];
+    expect(flight.meta).toBe("01.09 · תחבורה");
+    expect(flight.foreign).toBeNull();
+  });
+  test("no description: title falls back to place, then linked name, then category (not repeated in line 2)", () => {
+    expect(p.groups[2].items[0].title).toBe("Narita");
+    expect(p.groups[1].items[2].title).toBe("Hotel Gracery");
+    const bare = previewItem(["18/11/2026", 2, "", "אוכל", "", "", 5, null, "", null, "", "במהלך הטיול", ""]);
+    expect(bare).toEqual({ title: "אוכל", amount: 5, meta: "18.11", foreign: null });
+  });
+  test("all parts empty → empty line 2", () => {
+    expect(previewItem(["", null, "", "", "x", "", 1, null, "", null, "", "", ""]).meta).toBe("");
+  });
+});
+
+describe("preview text helpers", () => {
+  test("joinMeta drops empty parts", () => expect(joinMeta(["", "א", null, " ", "ב"])).toBe("א · ב"));
+  test("shortDate", () => {
+    expect(shortDate("28/11/2026")).toBe("28.11");
+    expect(shortDate("")).toBe("");
+    expect(shortDate(null)).toBe("");
+  });
+  test("formatAmount: symbol first, commas, decimals only when needed", () => {
+    expect(formatAmount(44416.6, "ILS", 0)).toBe("₪44,417");
+    expect(formatAmount(52.3, "ILS")).toBe("₪52.30");
+    expect(formatAmount(-50, "ILS")).toBe("-₪50");
+    expect(formatAmount(2500, "jpy")).toBe("¥2,500");
+  });
+  test("summary line in whole shekels", () => {
+    expect(previewSummary({ count: 255, total: 44416.6 }, "ILS")).toBe("255 תנועות · סה״כ ₪44,417");
+    expect(previewSummary({ count: 1, total: 10 }, undefined)).toBe("תנועה אחת · סה״כ ₪10");
   });
 });
 

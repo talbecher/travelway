@@ -58,3 +58,14 @@ export function downloadFile(blob: Blob, fileName: string): void {
 export function canCopyText(): boolean {
   return typeof navigator !== "undefined" && typeof navigator.clipboard?.writeText === "function";
 }
+
+/** Whether the app runs inside an iframe, where sharing and downloads are restricted. */
+export function isEmbedded(): boolean {
+  if (typeof window === "undefined") return false;
+  try {
+    return window.self !== window.top;
+  } catch {
+    // Cross-origin parent: reading window.top threw, so we are framed.
+    return true;
+  }
+}
