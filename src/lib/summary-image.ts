@@ -1,0 +1,297 @@
+/**
+ * The "שתף סיכום" image: a 1080×1350 PNG drawn with the Canvas API (no library).
+ * Browser-only for drawing; the text layout helpers at the top are pure and unit-tested.
+ *
+ * No map (tile servers do not allow reading pixels back). The hero photo is loaded with
+ * crossOrigin="anonymous": a server without CORS fails the load, so the canvas is never
+ * tainted and the colored background is drawn instead. Text is drawn with direction "rtl";
+ * numbers, money and dates are drawn LTR so "~" and "₪" stay in place.
+ */
+import { dayCountLabel, formatTripDates, kmNumber, type TripSummary } from "./trip-summary";
+
+export const IMAGE_WIDTH = 1080;
+export const IMAGE_HEIGHT = 1350;
+
+export type ImagePalette = {
+  background: string;
+  card: string;
+  foreground: string;
+  muted: string;
+  accent: string;
+  accentDark: string;
+  star: string;
+  starEmpty: string;
+};
+
+/** The app's light / dark tokens (styles.css), as literal colors for the canvas. */
+export const PALETTES: Record<"light" | "dark", ImagePalette> = {
+  light: { background: "#FAF7F2", card: "#FFFFFF", foreground: "#1C1917", muted: "#6B635B", accent: "#E8614D", accentDark: "#9E3A2B", star: "#F2A93B", starEmpty: "#E4DDD3" },
+  dark: { background: "#191713", card: "#252220", foreground: "#F5F0EB", muted: "#A8A09A", accent: "#EE6552", accentDark: "#7A2E22", star: "#F2B24C", starEmpty: "#3A3530" },
+};
+
+export const IMAGE_FONT = `"Inter", "Noto Sans Hebrew", "Arial Hebrew", "Segoe UI", system-ui, sans-serif`;
+
+// ---------------------------------------------------------------- pure layout
+
+/**
+ * Greedy word wrap into at most `maxLines` lines; the last kept line gets "…" when text is cut.
+ * A single word wider than the line is cut with "…".
+ */
+export function wrapLines(text: string, maxWidth: number, measure: (s: string) => number, maxLines = 2): string[] {
+  const words = text.trim().split(/\s+/).filter(Boolean);
+  const lines: string[] = [];
+  let cur = "";
+  let i = 0;
+  for (; i < words.length; i++) {
+    const next = cur ? `${cur} ${words[i]}` : words[i];
+    if (measure(next) <= maxWidth || !cur) {
+      cur = next;
+      continue;
+    }
+    lines.push(cur);
+    cur = words[i];
+    if (lines.length === maxLines) break;
+  }
+  if (lines.length < maxLines && cur) {
+    lines.push(cur);
+    cur = "";
+    i = words.length;
+  }
+  const cut = i < words.length || cur !== "";
+  return lines.map((l, idx) => (idx === lines.length - 1 && cut ? ellipsize(l, maxWidth, measure, true) : ellipsize(l, maxWidth, measure)));
+}
+
+/** Shortens to fit with "…"; `force` always appends it. */
+export function ellipsize(text: string, maxWidth: number, measure: (s: string) => number, force = false): string {
+  if (!force && measure(text) <= maxWidth) return text;
+  let t = text;
+  while (t.length > 0 && measure(`${t}…`) > maxWidth) t = t.slice(0, -1);
+  return `${t.trimEnd()}…`;
+}
+
+/** The four big numbers, shared by the page and the image. */
+export function summaryStats(s: TripSummary): Array<{ value: string; label: string }> {
+  return [
+    { value: String(s.daysCounted), label: s.daysCounted === 1 ? "יום" : "ימים" },
+    { value: String(s.cities.length), label: s.cities.length === 1 ? "עיר" : "ערים" },
+    { value: String(s.visited.length), label: "מקומות שביקרנו" },
+    { value: kmNumber(s.km), label: "ק״מ בקירוב" },
+  ];
+}
+
+// ---------------------------------------------------------------- drawing
+
+function loadImage(url: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.crossOrigin = "anonymous";
+    img.decoding = "async";
+    const timer = setTimeout(() => resolve(null), timeoutMs);
+    img.onload = () => { clearTimeout(timer); resolve(img.naturalWidth > 0 ? img : null); };
+    img.onerror = () => { clearTimeout(timer); resolve(null); };
+    img.src = url;
+  });
+}
+
+/** Waits for the page fonts (Inter + the Hebrew fallback) so the first draw is not in a default font. */
+async function fontsReady(): Promise<void> {
+  if (typeof document === "undefined" || !document.fonts) return;
+  try {
+    await Promise.all([
+      document.fonts.load(`700 72px ${IMAGE_FONT}`, "אבג 123"),
+      document.fonts.load(`500 32px ${IMAGE_FONT}`, "אבג 123"),
+    ]);
+    await document.fonts.ready;
+  } catch {
+    /* draw with whatever is available */
+  }
+}
+
+function roundRect(ctx: CanvasRenderingContext2D, x: number, y: number, w: number, h: number, r: number) {
+  ctx.beginPath();
+  ctx.moveTo(x + r, y);
+  ctx.arcTo(x + w, y, x + w, y + h, r);
+  ctx.arcTo(x + w, y + h, x, y + h, r);
+  ctx.arcTo(x, y + h, x, y, r);
+  ctx.arcTo(x, y, x + w, y, r);
+  ctx.closePath();
+}
+
+function star(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, color: string) {
+  ctx.beginPath();
+  for (let i = 0; i < 10; i++) {
+    const rad = i % 2 === 0 ? r : r * 0.45;
+    const a = -Math.PI / 2 + (i * Math.PI) / 5;
+    const x = cx + rad * Math.cos(a), y = cy + rad * Math.sin(a);
+    if (i === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  }
+  ctx.closePath();
+  ctx.fillStyle = color;
+  ctx.fill();
+}
+
+function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w: number, h: number) {
+  const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+  const sw = w / scale, sh = h / scale;
+  ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, 0, 0, w, h);
+}
+
+function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, o: { size: number; weight?: number; color: string; align?: CanvasTextAlign; dir?: CanvasDirection }) {
+  ctx.font = `${o.weight ?? 400} ${o.size}px ${IMAGE_FONT}`;
+  ctx.fillStyle = o.color;
+  ctx.direction = o.dir ?? "rtl";
+  ctx.textAlign = o.align ?? "right";
+  ctx.fillText(s, x, y);
+}
+
+function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, photo: HTMLImageElement | null) {
+  const W = IMAGE_WIDTH, H = IMAGE_HEIGHT, PAD = 64, R = W - PAD;
+  ctx.textBaseline = "alphabetic";
+  ctx.fillStyle = p.background;
+  ctx.fillRect(0, 0, W, H);
+
+  // Hero: photo with a dark gradient, or the accent gradient.
+  const HERO = 420;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(0, 0, W, HERO);
+  ctx.clip();
+  if (photo) {
+    drawCover(ctx, photo, W, HERO);
+    const shade = ctx.createLinearGradient(0, 0, 0, HERO);
+    shade.addColorStop(0, "rgba(0,0,0,0.25)");
+    shade.addColorStop(1, "rgba(0,0,0,0.72)");
+    ctx.fillStyle = shade;
+    ctx.fillRect(0, 0, W, HERO);
+  } else {
+    const g = ctx.createLinearGradient(W, 0, 0, HERO);
+    g.addColorStop(0, p.accent);
+    g.addColorStop(1, p.accentDark);
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, W, HERO);
+    ctx.fillStyle = "rgba(255,255,255,0.08)";
+    ctx.beginPath();
+    ctx.arc(120, 80, 260, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.restore();
+
+  const label = s.phase === "during" ? "סיכום עד עכשיו" : "סיכום הטיול";
+  text(ctx, label, R, 100, { size: 32, weight: 600, color: "rgba(255,255,255,0.85)" });
+  ctx.font = `700 76px ${IMAGE_FONT}`;
+  ctx.direction = "rtl";
+  const titleLines = wrapLines(s.title, W - PAD * 2, (t) => ctx.measureText(t).width, 2);
+  let y = titleLines.length > 1 ? 190 : 235;
+  for (const line of titleLines) {
+    text(ctx, line, R, y, { size: 76, weight: 700, color: "#FFFFFF" });
+    y += 86;
+  }
+  const sub = [s.destination, dayCountLabel(s.tripDays)].filter(Boolean).join(" · ");
+  text(ctx, sub, R, 350, { size: 36, weight: 500, color: "#FFFFFF" });
+  const dates = formatTripDates(s.start, s.end);
+  if (dates) text(ctx, dates, PAD, 350, { size: 34, weight: 500, color: "rgba(255,255,255,0.9)", dir: "ltr", align: "left" });
+
+  // 2×2 numbers.
+  const GAP = 20, TW = (W - PAD * 2 - GAP) / 2, TH = 136, TOP = HERO + 32;
+  summaryStats(s).forEach((st, i) => {
+    const col = i % 2, row = Math.floor(i / 2);
+    const x = R - TW - col * (TW + GAP);
+    const ty = TOP + row * (TH + GAP);
+    ctx.save();
+    ctx.shadowColor = "rgba(0,0,0,0.08)";
+    ctx.shadowBlur = 18;
+    ctx.shadowOffsetY = 4;
+    roundRect(ctx, x, ty, TW, TH, 28);
+    ctx.fillStyle = p.card;
+    ctx.fill();
+    ctx.restore();
+    text(ctx, st.value, x + TW / 2, ty + 74, { size: 64, weight: 700, color: p.accent, dir: "ltr", align: "center" });
+    text(ctx, st.label, x + TW / 2, ty + 116, { size: 30, weight: 500, color: p.muted, align: "center" });
+  });
+  y = TOP + TH * 2 + GAP + 64;
+
+  // City chain.
+  if (s.route.length > 0) {
+    text(ctx, "המסלול", R, y, { size: 30, weight: 700, color: p.muted });
+    y += 52;
+    ctx.font = `600 40px ${IMAGE_FONT}`;
+    ctx.direction = "rtl";
+    const chain = wrapLines(s.route.map((r) => r.city).join(" ← "), W - PAD * 2, (t) => ctx.measureText(t).width, 2);
+    for (const line of chain) {
+      text(ctx, line, R, y, { size: 40, weight: 600, color: p.foreground });
+      y += 52;
+    }
+    y += 12;
+  }
+
+  // Best three.
+  const best = s.best.slice(0, 3);
+  if (best.length > 0 && y < H - 220) {
+    text(ctx, "הכי טובים", R, y, { size: 30, weight: 700, color: p.muted });
+    y += 20;
+    const STARS_W = 5 * 34;
+    for (const b of best) {
+      if (y + 66 > H - 84) break;
+      roundRect(ctx, PAD, y, W - PAD * 2, 66, 20);
+      ctx.fillStyle = p.card;
+      ctx.fill();
+      ctx.font = `600 36px ${IMAGE_FONT}`;
+      ctx.direction = "rtl";
+      const room = W - PAD * 2 - STARS_W - 72;
+      const cityPart = b.city ? ` · ${b.city}` : "";
+      const name = ellipsize(`${b.name}${cityPart}`, room, (t) => ctx.measureText(t).width);
+      text(ctx, name, R - 28, y + 45, { size: 36, weight: 600, color: p.foreground });
+      for (let k = 0; k < 5; k++) star(ctx, PAD + 34 + k * 34, y + 33, 14, k < (b.rating ?? 0) ? p.star : p.starEmpty);
+      y += 76;
+    }
+  }
+
+  // Footer.
+  text(ctx, "TravelWay", W / 2, H - 40, { size: 32, weight: 700, color: p.accent, dir: "ltr", align: "center" });
+}
+
+function toBlob(canvas: HTMLCanvasElement): Promise<Blob> {
+  return new Promise((resolve, reject) => {
+    try {
+      canvas.toBlob((b) => (b ? resolve(b) : reject(new Error("empty image"))), "image/png");
+    } catch (e) {
+      reject(e);
+    }
+  });
+}
+
+/**
+ * Draws the share image and returns it as PNG. The hero photo is optional: if it cannot be
+ * loaded with CORS (or reading the canvas back fails anyway), the image is drawn without it.
+ */
+export async function renderSummaryImage(s: TripSummary, opts: { theme: "light" | "dark"; photoUrl?: string | null }): Promise<{ blob: Blob; withPhoto: boolean }> {
+  await fontsReady();
+  const canvas = document.createElement("canvas");
+  canvas.width = IMAGE_WIDTH;
+  canvas.height = IMAGE_HEIGHT;
+  const ctx = canvas.getContext("2d");
+  if (!ctx) throw new Error("canvas unavailable");
+  const palette = PALETTES[opts.theme];
+  const photo = opts.photoUrl ? await loadImage(opts.photoUrl) : null;
+  draw(ctx, s, palette, photo);
+  try {
+    return { blob: await toBlob(canvas), withPhoto: !!photo };
+  } catch (e) {
+    if (!photo) throw e;
+    // Tainted after all: draw again on a clean canvas without the photo.
+    const clean = document.createElement("canvas");
+    clean.width = IMAGE_WIDTH;
+    clean.height = IMAGE_HEIGHT;
+    const c2 = clean.getContext("2d");
+    if (!c2) throw e;
+    draw(c2, s, palette, null);
+    return { blob: await toBlob(clean), withPhoto: false };
+  }
+}
+
+/** "travelway-summary-<title>.png", safe for file systems. */
+export function summaryFileName(title: string): string {
+  const safe = title.replace(/[\\/:*?"<>|\s]+/g, "-").replace(/-+/g, "-").replace(/^-|-$/g, "").slice(0, 40);
+  return `travelway-summary${safe ? `-${safe}` : ""}.png`;
+}

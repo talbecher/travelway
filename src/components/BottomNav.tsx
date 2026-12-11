@@ -1,6 +1,6 @@
 import { Link, useRouterState } from "@tanstack/react-router";
 import { useState } from "react";
-import { Home, Calendar, Wallet, Star, MessagesSquare, CheckSquare, Menu, FileText, ChevronLeft } from "lucide-react";
+import { Home, Calendar, Wallet, Star, MessagesSquare, CheckSquare, Menu, FileText, ChevronLeft, Trophy } from "lucide-react";
 import { BottomSheet } from "@/components/BottomSheet";
 import { Button } from "@/components/ui/button";
 
@@ -15,6 +15,7 @@ const moreItems = [
   { to: "/phrasebook", icon: MessagesSquare, label: "שיחון" },
   { to: "/checklist", icon: CheckSquare, label: "צ'קליסט" },
   { to: "/documents", icon: FileText, label: "מסמכים" },
+  { to: "/summary", icon: Trophy, label: "סיכום הטיול" },
 ] as const;
 
 export function BottomNav() {

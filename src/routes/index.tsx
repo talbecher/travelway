@@ -1117,6 +1117,23 @@ function Home() {
     ),
   });
 
+  // 1a. Trip ended → the summary page.
+  if (stats?.afterTrip) {
+    sections.push({
+      key: "trip-ended",
+      node: (
+        <Link
+          to="/summary"
+          data-testid="home-trip-summary"
+          className="flex min-h-14 w-full items-center gap-3 rounded-2xl border border-[color:var(--accent)]/30 bg-[color:var(--accent)]/10 px-4 py-3"
+        >
+          <span className="min-w-0 flex-1 text-[15px] font-semibold text-foreground">הטיול הסתיים 🎉 · לסיכום</span>
+          <ChevronLeft size={18} className="shrink-0 text-[color:var(--accent)]" aria-hidden />
+        </Link>
+      ),
+    });
+  }
+
   // 1b. "היינו כאן" — only while the trip is running
   if (tripIsActive) {
     sections.push({
