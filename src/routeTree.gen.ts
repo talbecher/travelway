@@ -26,6 +26,7 @@ import { Route as ItemProposalsIdRouteImport } from './routes/item-proposals.$id
 import { Route as ItineraryIndexRouteImport } from './routes/itinerary.index'
 import { Route as ItineraryDayIdRouteImport } from './routes/itinerary.$dayId'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
+import { Route as SummaryReviewRouteImport } from './routes/summary_.review'
 import { Route as ApiPublicChecklistProposalsRouteImport } from './routes/api/public/checklist-proposals'
 import { Route as ApiPublicDayProposalsRouteImport } from './routes/api/public/day-proposals'
 import { Route as ApiPublicDocumentProposalsRouteImport } from './routes/api/public/document-proposals'
@@ -120,6 +121,11 @@ const JoinTokenRoute = JoinTokenRouteImport.update({
   path: '/join/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SummaryReviewRoute = SummaryReviewRouteImport.update({
+  id: '/summary_/review',
+  path: '/summary/review',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const ApiPublicChecklistProposalsRoute =
   ApiPublicChecklistProposalsRouteImport.update({
     id: '/api/public/checklist-proposals',
@@ -183,6 +189,7 @@ export interface FileRoutesByFullPath {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/summary/review': typeof SummaryReviewRoute
   '/itinerary/': typeof ItineraryIndexRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
@@ -209,6 +216,7 @@ export interface FileRoutesByTo {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/summary/review': typeof SummaryReviewRoute
   '/itinerary': typeof ItineraryIndexRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
@@ -237,6 +245,7 @@ export interface FileRoutesById {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/summary_/review': typeof SummaryReviewRoute
   '/itinerary/': typeof ItineraryIndexRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
@@ -266,6 +275,7 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/summary/review'
     | '/itinerary/'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
@@ -292,6 +302,7 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/summary/review'
     | '/itinerary'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
@@ -319,6 +330,7 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/summary_/review'
     | '/itinerary/'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
@@ -346,6 +358,7 @@ export interface RootRouteChildren {
   DocumentProposalsIdRoute: typeof DocumentProposalsIdRoute
   ItemProposalsIdRoute: typeof ItemProposalsIdRoute
   JoinTokenRoute: typeof JoinTokenRoute
+  SummaryReviewRoute: typeof SummaryReviewRoute
   ApiPublicChecklistProposalsRoute: typeof ApiPublicChecklistProposalsRoute
   ApiPublicDayProposalsRoute: typeof ApiPublicDayProposalsRoute
   ApiPublicDocumentProposalsRoute: typeof ApiPublicDocumentProposalsRoute
@@ -477,6 +490,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof JoinTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/summary_/review': {
+      id: '/summary_/review'
+      path: '/summary/review'
+      fullPath: '/summary/review'
+      preLoaderRoute: typeof SummaryReviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/api/public/checklist-proposals': {
       id: '/api/public/checklist-proposals'
       path: '/api/public/checklist-proposals'
@@ -566,6 +586,7 @@ const rootRouteChildren: RootRouteChildren = {
   DocumentProposalsIdRoute: DocumentProposalsIdRoute,
   ItemProposalsIdRoute: ItemProposalsIdRoute,
   JoinTokenRoute: JoinTokenRoute,
+  SummaryReviewRoute: SummaryReviewRoute,
   ApiPublicChecklistProposalsRoute: ApiPublicChecklistProposalsRoute,
   ApiPublicDayProposalsRoute: ApiPublicDayProposalsRoute,
   ApiPublicDocumentProposalsRoute: ApiPublicDocumentProposalsRoute,

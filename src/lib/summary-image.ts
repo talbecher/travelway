@@ -2,9 +2,10 @@
  * The "שתף סיכום" image: a 1080×1350 PNG drawn with the Canvas API (no library).
  * Browser-only for drawing; the text layout helpers at the top are pure and unit-tested.
  *
- * No map (tile servers do not allow reading pixels back). The hero photo is loaded with
+ * No map (tile servers do not allow reading pixels back). The hero background is the trip's
+ * destination theme (getDestinationTheme). A photo the user picked is loaded with
  * crossOrigin="anonymous": a server without CORS fails the load, so the canvas is never
- * tainted and the colored background is drawn instead. Text is drawn with direction "rtl";
+ * tainted and the theme background is drawn instead. Text is drawn with direction "rtl";
  * numbers, money and dates are drawn LTR so "~" and "₪" stay in place.
  */
 import { dayCountLabel, formatTripDates, kmNumber, type TripSummary } from "./trip-summary";
@@ -79,6 +80,15 @@ export function summaryStats(s: TripSummary): Array<{ value: string; label: stri
   ];
 }
 
+/**
+ * The colors of a CSS linear-gradient(...) in order ("#rgb", "#rrggbb", "#rrggbbaa", rgb()/rgba()).
+ * The angle is ignored; fewer than two colors gives the fallback pair.
+ */
+export function gradientStops(css: string | null | undefined, fallback: [string, string] = ["#1a1614", "#E8614D22"]): string[] {
+  const found = (css ?? "").match(/#[0-9a-fA-F]{3,8}\b|rgba?\([^)]*\)/g) ?? [];
+  return found.length >= 2 ? found : fallback;
+}
+
 // ---------------------------------------------------------------- drawing
 
 function loadImage(url: string, timeoutMs = 5000): Promise<HTMLImageElement | null> {
@@ -145,13 +155,15 @@ function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, o:
   ctx.fillText(s, x, y);
 }
 
-function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, photo: HTMLImageElement | null) {
+export type HeroStyle = { gradient: string; pattern?: string | null };
+
+function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, photo: HTMLImageElement | null, hero: HeroStyle | null) {
   const W = IMAGE_WIDTH, H = IMAGE_HEIGHT, PAD = 64, R = W - PAD;
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = p.background;
   ctx.fillRect(0, 0, W, H);
 
-  // Hero: photo with a dark gradient, or the accent gradient.
+  // Hero: the picked photo with a dark shade, or the destination-theme gradient.
   const HERO = 420;
   ctx.save();
   ctx.beginPath();
@@ -165,15 +177,23 @@ function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, ph
     ctx.fillStyle = shade;
     ctx.fillRect(0, 0, W, HERO);
   } else {
-    const g = ctx.createLinearGradient(W, 0, 0, HERO);
-    g.addColorStop(0, p.accent);
-    g.addColorStop(1, p.accentDark);
+    // Like CSS "135deg": from the top-left corner to the bottom-right one. The first color is
+    // also the base, so translucent stops (#e8614d22) sit on it as they do on the page.
+    const stops = gradientStops(hero?.gradient);
+    ctx.fillStyle = stops[0];
+    ctx.fillRect(0, 0, W, HERO);
+    const g = ctx.createLinearGradient(0, 0, W, HERO);
+    stops.forEach((c, i) => g.addColorStop(i / (stops.length - 1), c));
     ctx.fillStyle = g;
     ctx.fillRect(0, 0, W, HERO);
-    ctx.fillStyle = "rgba(255,255,255,0.08)";
-    ctx.beginPath();
-    ctx.arc(120, 80, 260, 0, Math.PI * 2);
-    ctx.fill();
+    if (hero?.pattern) {
+      ctx.globalAlpha = 0.18;
+      ctx.font = `200px ${IMAGE_FONT}`;
+      ctx.direction = "ltr";
+      ctx.textAlign = "left";
+      ctx.fillText(hero.pattern, 48, 250);
+      ctx.globalAlpha = 1;
+    }
   }
   ctx.restore();
 
@@ -265,7 +285,11 @@ function toBlob(canvas: HTMLCanvasElement): Promise<Blob> {
  * Draws the share image and returns it as PNG. The hero photo is optional: if it cannot be
  * loaded with CORS (or reading the canvas back fails anyway), the image is drawn without it.
  */
-export async function renderSummaryImage(s: TripSummary, opts: { theme: "light" | "dark"; photoUrl?: string | null }): Promise<{ blob: Blob; withPhoto: boolean }> {
+export async function renderSummaryImage(
+  s: TripSummary,
+  opts: { theme: "light" | "dark"; hero?: HeroStyle | null; photoUrl?: string | null },
+): Promise<{ blob: Blob; withPhoto: boolean }> {
+  const hero = opts.hero ?? null;
   await fontsReady();
   const canvas = document.createElement("canvas");
   canvas.width = IMAGE_WIDTH;
@@ -274,7 +298,7 @@ export async function renderSummaryImage(s: TripSummary, opts: { theme: "light" 
   if (!ctx) throw new Error("canvas unavailable");
   const palette = PALETTES[opts.theme];
   const photo = opts.photoUrl ? await loadImage(opts.photoUrl) : null;
-  draw(ctx, s, palette, photo);
+  draw(ctx, s, palette, photo, hero);
   try {
     return { blob: await toBlob(canvas), withPhoto: !!photo };
   } catch (e) {
@@ -285,7 +309,7 @@ export async function renderSummaryImage(s: TripSummary, opts: { theme: "light" 
     clean.height = IMAGE_HEIGHT;
     const c2 = clean.getContext("2d");
     if (!c2) throw e;
-    draw(c2, s, palette, null);
+    draw(c2, s, palette, null, hero);
     return { blob: await toBlob(clean), withPhoto: false };
   }
 }
