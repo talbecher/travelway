@@ -18,6 +18,7 @@ import { Route as ItineraryRouteImport } from './routes/itinerary'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as PhrasebookRouteImport } from './routes/phrasebook'
 import { Route as RecommendationsRouteImport } from './routes/recommendations'
+import { Route as SummaryRouteImport } from './routes/summary'
 import { Route as ChecklistProposalsIdRouteImport } from './routes/checklist-proposals.$id'
 import { Route as DayProposalsIdRouteImport } from './routes/day-proposals.$id'
 import { Route as DocumentProposalsIdRouteImport } from './routes/document-proposals.$id'
@@ -77,6 +78,11 @@ const PhrasebookRoute = PhrasebookRouteImport.update({
 const RecommendationsRoute = RecommendationsRouteImport.update({
   id: '/recommendations',
   path: '/recommendations',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SummaryRoute = SummaryRouteImport.update({
+  id: '/summary',
+  path: '/summary',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChecklistProposalsIdRoute = ChecklistProposalsIdRouteImport.update({
@@ -170,6 +176,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/recommendations': typeof RecommendationsRoute
+  '/summary': typeof SummaryRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -195,6 +202,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/recommendations': typeof RecommendationsRoute
+  '/summary': typeof SummaryRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -222,6 +230,7 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/recommendations': typeof RecommendationsRoute
+  '/summary': typeof SummaryRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -250,6 +259,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/recommendations'
+    | '/summary'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -275,6 +285,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/recommendations'
+    | '/summary'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -301,6 +312,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/recommendations'
+    | '/summary'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -328,6 +340,7 @@ export interface RootRouteChildren {
   OnboardingRoute: typeof OnboardingRoute
   PhrasebookRoute: typeof PhrasebookRoute
   RecommendationsRoute: typeof RecommendationsRoute
+  SummaryRoute: typeof SummaryRoute
   ChecklistProposalsIdRoute: typeof ChecklistProposalsIdRoute
   DayProposalsIdRoute: typeof DayProposalsIdRoute
   DocumentProposalsIdRoute: typeof DocumentProposalsIdRoute
@@ -406,6 +419,13 @@ declare module '@tanstack/react-router' {
       path: '/recommendations'
       fullPath: '/recommendations'
       preLoaderRoute: typeof RecommendationsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/summary': {
+      id: '/summary'
+      path: '/summary'
+      fullPath: '/summary'
+      preLoaderRoute: typeof SummaryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/checklist-proposals/$id': {
@@ -540,6 +560,7 @@ const rootRouteChildren: RootRouteChildren = {
   OnboardingRoute: OnboardingRoute,
   PhrasebookRoute: PhrasebookRoute,
   RecommendationsRoute: RecommendationsRoute,
+  SummaryRoute: SummaryRoute,
   ChecklistProposalsIdRoute: ChecklistProposalsIdRoute,
   DayProposalsIdRoute: DayProposalsIdRoute,
   DocumentProposalsIdRoute: DocumentProposalsIdRoute,
