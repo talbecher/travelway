@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import {
   bestPlaces,
+  compareVisitDate,
   budgetDiffLabel,
   buildTripSummary,
   dayStopPoints,
@@ -164,19 +165,53 @@ describe("kilometres", () => {
 });
 
 describe("visited places", () => {
-  test("only visited, inside the trip, one per place (name or provider id); best row kept", () => {
+  test("only visited of the trip, one per place (name or provider id); best row kept", () => {
     const recs = [
       rec("Senso-ji", { rating: 4 }),
       rec("senso-ji ", { rating: 5, review: "מדהים", visited_at: "2026-11-03T03:00:00Z" }),
       rec("Fushimi", { provider_place_id: "P1", visited_at: "2026-11-04T03:00:00Z" }),
       rec("Fushimi Inari Taisha", { provider_place_id: "P1", rating: 3, visited_at: "2026-11-04T03:00:00Z" }),
       rec("Before", { visited_at: "2026-10-20T03:00:00Z" }),
-      rec("After", { visited_at: "2026-11-09T03:00:00Z" }),
-      rec("NoDate", { visited_at: null }),
       rec("Planned", { status: "want_to_visit" }),
     ];
-    const v = visitedPlaces(recs, "2026-11-01", "2026-11-05");
+    const v = visitedPlaces(recs, "2026-11-01");
     expect(v.map((r) => [r.name, r.rating])).toEqual([["senso-ji ", 5], ["Fushimi Inari Taisha", 3]]);
+  });
+
+  test("visited without visited_at counts and sorts last; dated before the trip does not count", () => {
+    const recs = [
+      rec("NoDate", { visited_at: null }),
+      rec("Dated", { visited_at: "2026-11-02T03:00:00Z" }),
+      rec("Before", { visited_at: "2026-10-31T03:00:00Z" }),
+      rec("AfterEnd", { visited_at: "2026-11-09T03:00:00Z" }),
+    ];
+    expect(visitedPlaces(recs, "2026-11-01").map((r) => [r.name, r.date])).toEqual([
+      ["Dated", "2026-11-02"],
+      ["AfterEnd", "2026-11-09"],
+      ["NoDate", null],
+    ]);
+    const s = buildTripSummary(base({ recs }));
+    expect(s.visited.length).toBe(3);
+    expect(s.visited.some((v) => v.name === "Before")).toBe(false);
+    const noDate = s.visited.find((v) => v.name === "NoDate");
+    expect(noDate.date).toBeNull();
+    expect(noDate.city).toBeNull();
+  });
+
+  test("no date: city from the rec's own city; counted in that city", () => {
+    const s = buildTripSummary(base({ recs: [rec("X", { visited_at: null, city: "Kyoto ", rating: 4 })] }));
+    expect(s.visited[0].city).toBe("Kyoto");
+    const s2 = buildTripSummary(base({ recs: [rec("Y", { visited_at: null, city: "קיוטו" })] }));
+    expect(s2.cities.map((c) => [c.name, c.visitedCount])).toEqual([["טוקיו", 0], ["קיוטו", 1]]);
+  });
+
+  test("duplicate place: the dated row beats the undated one on equal rating", () => {
+    const v = visitedPlaces([rec("A", { visited_at: null, rating: 4 }), rec("a", { visited_at: "2026-11-03T03:00:00Z", rating: 4 })], "2026-11-01");
+    expect(v.map((r) => r.name)).toEqual(["a"]);
+  });
+
+  test("compareVisitDate: ascending, no date last", () => {
+    expect(["2026-11-03", null, "2026-11-01"].sort(compareVisitDate)).toEqual(["2026-11-01", "2026-11-03", null]);
   });
 
   test("city comes from the trip day of the visit, else the rec city", () => {
@@ -201,6 +236,8 @@ describe("visited places", () => {
       { name: "g", rating: 1, date: "2026-11-01" },
     ];
     expect(bestPlaces(places).map((p) => p.name)).toEqual(["b", "c", "a", "e", "f"]);
+    // Same rating: no visit date goes last.
+    expect(bestPlaces([{ name: "n", rating: 5, date: null }, { name: "m", rating: 5, date: "2026-11-04" }]).map((p) => p.name)).toEqual(["m", "n"]);
     expect(bestPlaces(places.map((p) => ({ ...p, rating: null })))).toEqual([]);
     const s = buildTripSummary(base({ recs: [rec("x"), rec("y")] }));
     expect(s.best).toEqual([]);
@@ -267,7 +304,11 @@ describe("money", () => {
 
 describe("mid-trip", () => {
   test("counts only up to today", () => {
-    const recs = [rec("early", { visited_at: "2026-11-02T03:00:00Z" }), rec("later", { visited_at: "2026-11-04T03:00:00Z" })];
+    const recs = [
+      rec("early", { visited_at: "2026-11-02T03:00:00Z" }),
+      rec("undated", { visited_at: null }),
+      rec("before", { visited_at: "2026-10-30T03:00:00Z" }),
+    ];
     const expenses = [
       { expense_date: "2026-11-02", category: "food", amount_ils: 100 },
       { expense_date: "2026-11-04", category: "accommodation", amount_ils: 900 }, // booked ahead
@@ -277,7 +318,7 @@ describe("mid-trip", () => {
     expect(s.daysCounted).toBe(3);
     expect(s.tripDays).toBe(5);
     expect(s.cities.map((c) => c.name)).toEqual(["טוקיו"]);
-    expect(s.visited.map((v) => v.name)).toEqual(["early"]);
+    expect(s.visited.map((v) => v.name)).toEqual(["early", "undated"]);
     expect(s.money.avgPerDay).toBeCloseTo(100 / 3, 9);
     expect(s.money.total).toBe(1000);
     expect(budgetDiffLabel(s.money, s.phase, (n) => `₪${n}`)).toBe("נשארו ₪2000 מהתקציב");

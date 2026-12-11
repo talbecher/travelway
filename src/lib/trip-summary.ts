@@ -8,9 +8,11 @@
  *   During the trip everything is counted up to and including today ("סיכום עד עכשיו").
  * - Cities: budget-daily buildTripDays city per day (extractCity + isRealCityDay), and days
  *   with a flight entry are never a city day here. Unique, in order of first appearance.
- * - Visited places: recommendations with status "visited" whose visited_at (device-local date)
- *   is inside the trip (and not after today). One per place: same provider_place_id, or the
- *   same normalized name; the higher rating wins, then the one with a review, then the earlier.
+ * - Visited places: the trip's recommendations with status "visited". Only one whose visited_at
+ *   (device-local date) is before the trip start is left out; no visited_at still counts, since
+ *   the row belongs to this trip. visited_at only orders (no date = last). One per place: same
+ *   provider_place_id, or the same normalized name; the higher rating wins, then the one with a
+ *   review, then the earlier visit.
  * - Kilometres (approximate): straight-line distance between consecutive located stops of each
  *   counted day (flight entries skipped), plus the straight-line distances between the centers
  *   of consecutive city stays. A city's center is the mean of its days' stop points.
@@ -61,8 +63,8 @@ export type VisitedPlace = {
   name: string;
   rating: number | null;
   review: string | null;
-  /** Local date of the visit (YYYY-MM-DD). */
-  date: string;
+  /** Local date of the visit (YYYY-MM-DD); null when visited_at is not set. */
+  date: string | null;
   /** City of that trip day, else the recommendation's own city. */
   city: string | null;
   point: LatLng | null;
@@ -206,18 +208,29 @@ export function flightDatesOf(days: readonly SummaryDay[], entriesByDay: Record<
 
 // ---------------------------------------------------------------- visited
 
-/** Visited recommendations inside [from, to] (local dates), one per place. Sorted by visit date. */
-export function visitedPlaces(recs: readonly SummaryRec[], from: string, to: string): Array<SummaryRec & { date: string }> {
-  type Row = SummaryRec & { date: string };
-  // Higher rating, then a written review, then the earlier visit.
+/** Visit dates ascending; no date sorts last. */
+export function compareVisitDate(a: string | null, b: string | null): number {
+  if (a === b) return 0;
+  if (a == null) return 1;
+  if (b == null) return -1;
+  return a < b ? -1 : 1;
+}
+
+/**
+ * The trip's visited recommendations, one per place, sorted by visit date (no date last).
+ * Left out: a visit dated before `tripStart`. A row without visited_at counts.
+ */
+export function visitedPlaces(recs: readonly SummaryRec[], tripStart: string): Array<SummaryRec & { date: string | null }> {
+  type Row = SummaryRec & { date: string | null };
+  // Higher rating, then a written review, then the earlier visit (no date = last).
   const better = (a: Row, b: Row) =>
-    (a.rating ?? 0) - (b.rating ?? 0) || (a.review?.trim() ? 1 : 0) - (b.review?.trim() ? 1 : 0) || (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
+    (a.rating ?? 0) - (b.rating ?? 0) || (a.review?.trim() ? 1 : 0) - (b.review?.trim() ? 1 : 0) || -compareVisitDate(a.date, b.date);
   const groups: Array<{ keys: Set<string>; row: Row }> = [];
   for (const r of recs) {
     if (r.status !== "visited") continue;
     const date = localDateOf(r.visited_at);
     const name = normName(r.name);
-    if (!date || date < from || date > to || !name) continue;
+    if (!name || (date != null && date < tripStart)) continue;
     const keys = [`n:${name}`, ...(r.provider_place_id ? [`p:${r.provider_place_id}`] : [])];
     const row = { ...r, date };
     const g = groups.find((x) => keys.some((k) => x.keys.has(k)));
@@ -228,15 +241,15 @@ export function visitedPlaces(recs: readonly SummaryRec[], from: string, to: str
     for (const k of keys) g.keys.add(k);
     if (better(row, g.row) > 0) g.row = row;
   }
-  return groups.map((g) => g.row).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.name.localeCompare(b.name));
+  return groups.map((g) => g.row).sort((a, b) => compareVisitDate(a.date, b.date) || a.name.localeCompare(b.name));
 }
 
-/** Highest rating first, then earliest visit; only rated places. */
-export function bestPlaces<T extends { rating: number | null; date: string; name: string }>(places: readonly T[], limit = 5): T[] {
+/** Highest rating first, then earliest visit (no date = last); only rated places. */
+export function bestPlaces<T extends { rating: number | null; date: string | null; name: string }>(places: readonly T[], limit = 5): T[] {
   return places
     .filter((p) => (p.rating ?? 0) > 0)
     .slice()
-    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0) || a.name.localeCompare(b.name))
+    .sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || compareVisitDate(a.date, b.date) || a.name.localeCompare(b.name))
     .slice(0, limit);
 }
 
@@ -330,16 +343,15 @@ export function buildTripSummary(args: {
   for (const d of counted) km += pathKm(pointsOfDate(d.date));
   km += pathKm(route.map((r) => r.center).filter((p): p is LatLng => !!p));
 
-  // Visited places, inside the counted range.
-  const lastDate = counted.length > 0 ? counted[counted.length - 1].date : trip.start_date!;
+  // Visited places of this trip (only a visit dated before the start is left out).
   const knownCity = new Map([...cityDays.keys()].map((c) => [normName(c), c] as const));
-  const visited: VisitedPlace[] = visitedPlaces(args.recs, trip.start_date!, lastDate).map((r) => ({
+  const visited: VisitedPlace[] = visitedPlaces(args.recs, trip.start_date!).map((r) => ({
     id: r.id,
     name: r.name,
     rating: r.rating ?? null,
     review: r.review?.trim() || null,
     date: r.date,
-    city: cityOfDate.get(r.date) ?? knownCity.get(normName(r.city)) ?? (r.city?.trim() || null),
+    city: (r.date ? cityOfDate.get(r.date) : undefined) ?? knownCity.get(normName(r.city)) ?? (r.city?.trim() || null),
     point: resolveDayLocation(r),
     photo: r.photo_url ?? null,
   }));
@@ -347,7 +359,7 @@ export function buildTripSummary(args: {
   const byBudgetCity = new Map(cityBreakdown(counted).map((c) => [c.city, c] as const));
   const cities: CitySummary[] = [...cityDays.keys()].map((name) => {
     const here = visited.filter((v) => v.city === name);
-    const ranked = here.slice().sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    const ranked = here.slice().sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || compareVisitDate(a.date, b.date));
     const spend = byBudgetCity.get(name);
     return {
       name,
