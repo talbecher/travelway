@@ -127,6 +127,20 @@
       "when": 1794499486502,
       "tag": "0017_rec_photos_owner_read",
       "breakpoints": true
+    },
+    {
+      "idx": 18,
+      "version": "7",
+      "when": 1797076398915,
+      "tag": "0018_trips_cover_photo_path",
+      "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1797076399915,
+      "tag": "0019_trip_files_cover_policies",
+      "breakpoints": true
     }
   ]
 }

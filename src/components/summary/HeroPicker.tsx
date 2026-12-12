@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Check, Loader2 } from "lucide-react";
+import { Check, ImagePlus, Loader2, Trash2, Upload } from "lucide-react";
 import { recommendationBusinessMedia } from "@/lib/place-identity.functions";
 import type { VisitRec } from "@/lib/trip-visits";
 
@@ -93,6 +93,7 @@ export function HeroGallery({
   themeBackground,
   themeEmoji,
   onSelect,
+  cover,
 }: {
   cache: MediaCache;
   tripId: string;
@@ -101,6 +102,8 @@ export function HeroGallery({
   themeBackground: string;
   themeEmoji: string;
   onSelect: (choice: HeroPhoto | null) => void;
+  /** The trip's uploaded cover (shared by all members); it wins over the choices below. */
+  cover?: CoverControls;
 }) {
   const fetchOne = useMediaFetcher(cache);
   const [tiles, setTiles] = useState<Record<string, Tile>>({});
@@ -129,25 +132,30 @@ export function HeroGallery({
   const allDone = candidates.every((c) => tiles[c.id] && tiles[c.id].status !== "loading");
 
   const tileCls = "relative aspect-[4/3] min-h-11 w-full overflow-hidden rounded-xl border-2 text-right focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--accent)]";
+  const hasCover = !!cover?.path;
   return (
     <div className="flex flex-col gap-3 pb-2" data-testid="hero-gallery">
-      <p className="text-[13px] text-muted-foreground">תמונות מגוגל של אטרקציות שביקרתם או שהיו במסלול.</p>
+      {cover && <CoverSection cover={cover} />}
+      <p className="text-[13px] text-muted-foreground">
+        תמונות מגוגל של אטרקציות שביקרתם או שהיו במסלול.
+        {hasCover ? " כל עוד יש תמונה שהועלתה, היא מוצגת במקומן." : ""}
+      </p>
       <div className="grid grid-cols-2 gap-2">
         <button
           type="button"
           onClick={() => onSelect(null)}
-          aria-pressed={!selected}
+          aria-pressed={!selected && !hasCover}
           data-testid="hero-option-theme"
-          className={`${tileCls} ${!selected ? "border-[color:var(--accent)]" : "border-transparent"}`}
+          className={`${tileCls} ${!selected && !hasCover ? "border-[color:var(--accent)]" : "border-transparent"}`}
           style={{ background: themeBackground }}
         >
           <span className="absolute inset-0 flex items-center justify-center text-4xl opacity-60" aria-hidden>{themeEmoji}</span>
           <span className="absolute inset-x-0 bottom-0 bg-black/45 px-2 py-1 text-[12px] font-medium text-white">רקע לפי היעד</span>
-          {!selected && <SelectedMark />}
+          {!selected && !hasCover && <SelectedMark />}
         </button>
         {shown.map((c) => {
           const t = tiles[c.id];
-          const on = selected === c.id;
+          const on = selected === c.id && !hasCover;
           const media = t?.media;
           return (
             <button
@@ -187,5 +195,71 @@ function SelectedMark() {
     <span className="absolute left-1.5 top-1.5 flex h-6 w-6 items-center justify-center rounded-full bg-[color:var(--accent)] text-white" aria-hidden>
       <Check size={14} />
     </span>
+  );
+}
+
+export type CoverControls = {
+  path: string | null;
+  url: string | null;
+  busy: "upload" | "remove" | null;
+  onUpload: (file: File) => void;
+  onRemove: () => void;
+};
+
+/** "העלה תמונה מהגלריה" / "הסר תמונה": the trip's own cover, shared with every member. */
+function CoverSection({ cover }: { cover: CoverControls }) {
+  const btn =
+    "inline-flex min-h-11 items-center justify-center gap-1.5 rounded-full px-4 text-[14px] font-medium focus-within:ring-2 focus-within:ring-[color:var(--accent)] disabled:opacity-50";
+  return (
+    <section className="flex flex-col gap-2 rounded-2xl border border-border p-3" aria-label="תמונה משלכם" data-testid="cover-section">
+      <div className="flex items-center gap-3">
+        <div className="relative h-16 w-20 shrink-0 overflow-hidden rounded-xl bg-muted" aria-hidden>
+          {cover.url ? (
+            <img src={cover.url} alt="" className="absolute inset-0 h-full w-full object-cover" data-testid="cover-thumb" />
+          ) : cover.path ? (
+            <span className="absolute inset-0 flex items-center justify-center">
+              <Loader2 className="animate-spin text-muted-foreground" size={16} />
+            </span>
+          ) : (
+            <span className="absolute inset-0 flex items-center justify-center text-muted-foreground">
+              <ImagePlus size={22} />
+            </span>
+          )}
+        </div>
+        <div className="min-w-0 flex-1">
+          <p className="text-[14px] font-semibold">תמונה משלכם</p>
+          <p className="text-[12px] text-muted-foreground">
+            {cover.path ? "מוצגת לכל המשתתפים בטיול." : "תמונה מהגלריה בטלפון, לכל המשתתפים בטיול."}
+          </p>
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-2">
+        <label
+          className={`${btn} cursor-pointer bg-[color:var(--accent)] text-[color:var(--accent-foreground)] ${cover.busy ? "pointer-events-none opacity-50" : ""}`}
+          data-testid="cover-upload"
+        >
+          {cover.busy === "upload" ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Upload size={16} aria-hidden />}
+          {cover.path ? "החלף תמונה מהגלריה" : "העלה תמונה מהגלריה"}
+          <input
+            type="file"
+            accept="image/*"
+            className="sr-only"
+            disabled={!!cover.busy}
+            data-testid="cover-input"
+            onChange={(e) => {
+              const f = e.currentTarget.files?.[0];
+              e.currentTarget.value = "";
+              if (f) cover.onUpload(f);
+            }}
+          />
+        </label>
+        {cover.path && (
+          <button type="button" onClick={cover.onRemove} disabled={!!cover.busy} className={`${btn} border border-border bg-card text-foreground`} data-testid="cover-remove">
+            {cover.busy === "remove" ? <Loader2 size={16} className="animate-spin" aria-hidden /> : <Trash2 size={16} aria-hidden />}
+            הסר תמונה
+          </button>
+        )}
+      </div>
+    </section>
   );
 }

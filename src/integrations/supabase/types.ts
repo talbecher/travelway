@@ -1229,6 +1229,7 @@ export type Database = {
       }
       trips: {
         Row: {
+          cover_photo_path: string | null
           created_at: string
           currency_code: string
           destination_country: string | null
@@ -1248,6 +1249,7 @@ export type Database = {
           travel_pace: string
         }
         Insert: {
+          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
@@ -1267,6 +1269,7 @@ export type Database = {
           travel_pace?: string
         }
         Update: {
+          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
