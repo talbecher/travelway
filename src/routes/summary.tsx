@@ -1,6 +1,6 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { ClipboardCheck, Copy, Download, Image as ImageIcon, Loader2, Share2, Star } from "lucide-react";
+import { ChevronLeft, ClipboardCheck, Copy, Download, Image as ImageIcon, Loader2, Share2, Star } from "lucide-react";
 import { toast } from "sonner";
 import { useTripSummaryData } from "@/hooks/use-trip-summary";
 import { getDestinationTheme, type DestinationTheme } from "@/lib/destination-theme";
@@ -17,6 +17,7 @@ import { canCopyText, canShareFile, downloadFile, isEmbedded, makeFile, shareFil
 import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
 import { MapSkeleton } from "@/components/MapSkeleton";
+import { TripVideoSheet } from "@/components/summary/TripVideoSheet";
 
 const categoryLabel = (c: string) => CATEGORY_LABELS[c] ?? c;
 
@@ -38,6 +39,7 @@ function SummaryPage() {
   const currency = useBaseCurrency();
   const [shareOpen, setShareOpen] = useState(false);
   const [pickOpen, setPickOpen] = useState(false);
+  const [videoOpen, setVideoOpen] = useState(false);
 
   const theme = useMemo(() => getDestinationTheme(trip?.destination_country ?? ""), [trip?.destination_country]);
   const candidates = useMemo(
@@ -119,6 +121,19 @@ function SummaryPage() {
               <Share2 size={18} aria-hidden />
               שתף סיכום
             </button>
+            <button
+              type="button"
+              onClick={() => setVideoOpen(true)}
+              data-testid="summary-video"
+              className="min-h-14 w-full rounded-2xl bg-card px-4 py-3 shadow-sm inline-flex items-center gap-3 text-right"
+            >
+              <span className="text-2xl leading-none" aria-hidden>🎬</span>
+              <span className="min-w-0 flex-1">
+                <span className="block text-[15px] font-semibold">הפכו את הטיול לסרטון</span>
+                <span className="block text-[12px] text-muted-foreground">פרומפט מוכן ל-ChatGPT, Claude או Gemini</span>
+              </span>
+              <ChevronLeft size={18} className="shrink-0 text-muted-foreground" aria-hidden />
+            </button>
           </div>
 
           <SummaryMapCard summary={summary} />
@@ -139,6 +154,10 @@ function SummaryPage() {
           />
         )}
       </BottomSheet>
+
+      {summary.phase !== "before" && summary.phase !== "unknown" && (
+        <TripVideoSheet open={videoOpen} onOpenChange={setVideoOpen} summary={summary} money={money} />
+      )}
 
       <BottomSheet open={pickOpen} onOpenChange={setPickOpen} title="בחר תמונה">
         {pickOpen && (
