@@ -130,7 +130,7 @@ function SummaryPage() {
               <span className="text-2xl leading-none" aria-hidden>🎬</span>
               <span className="min-w-0 flex-1">
                 <span className="block text-[15px] font-semibold">הפכו את הטיול לסרטון</span>
-                <span className="block text-[12px] text-muted-foreground">פרומפט מוכן ל-ChatGPT, Claude או Gemini</span>
+                <span className="block text-[12px] text-muted-foreground">תוכנית רילס לאינסטגרם: סלוטים, הוק ותגיות</span>
               </span>
               <ChevronLeft size={18} className="shrink-0 text-muted-foreground" aria-hidden />
             </button>
@@ -156,7 +156,7 @@ function SummaryPage() {
       </BottomSheet>
 
       {summary.phase !== "before" && summary.phase !== "unknown" && (
-        <TripVideoSheet open={videoOpen} onOpenChange={setVideoOpen} summary={summary} money={money} />
+        <TripVideoSheet open={videoOpen} onOpenChange={setVideoOpen} summary={summary} />
       )}
 
       <BottomSheet open={pickOpen} onOpenChange={setPickOpen} title="בחר תמונה">
