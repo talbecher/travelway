@@ -12,7 +12,8 @@
  * One item per place:
  *  - A stop / expense belongs to its linked recommendation; without a link, to the single saved
  *    recommendation it names (visitMatchRec: the #36 name rule, within 300 m for located stops),
- *    else to a saved recommendation with exactly its name (sameNameRec).
+ *    else to a saved recommendation with exactly its name in the same city / within 5 km
+ *    (sameNameRec).
  *  - Recommendations fold by provider_place_id or normalized name (duplicate rows of one place).
  *  - A stop without a recommendation folds into an earlier item with the same normalized name;
  *    an expense without one folds into an item of the same day that it names
@@ -119,18 +120,37 @@ export function expenseAsStop(x: VisitExpenseRow): VisitStop {
   };
 }
 
+/** Max distance for a same-name match when both the place and the saved recommendation have a point. */
+export const SAME_NAME_MAX_KM = 5;
+
+/** Where a stop / expense is: the day's city (extractCity of its label), the parts of its place
+ * name after the first comma ("Ichiran, Kyoto"), and its own point. */
+export type PlaceWhere = { cities: ReadonlyArray<string | null | undefined>; point: LatLng | null };
+
 /**
  * A saved recommendation with exactly the place's name (normalized), when the #36 match found
- * none (e.g. a located stop farther than 300 m from the saved point). Rows with one name are one
- * place (as in the merge), so the best of them is used. Keeps "סגירת טיול" from creating a second
- * recommendation for a place that is already saved.
+ * none (e.g. a located stop farther than 300 m from the saved point). Only when they are in the
+ * same place: the recommendation's city is one of the place's cities, or both have a point within
+ * SAME_NAME_MAX_KM. Without either, no match (a chain like "Ichiran" exists in many cities).
+ * Rows with one name are one place (as in the merge), so the best of them is used.
  */
-export function sameNameRec<R extends VisitRec>(name: string, recs: readonly R[]): R | null {
+export function sameNameRec<R extends VisitRec>(name: string, recs: readonly R[], where: PlaceWhere): R | null {
   const n = norm(name);
   if (!n) return null;
+  const cities = new Set(where.cities.map((c) => norm(c)).filter(Boolean));
+  const near = (r: R) => {
+    if (r.city && cities.has(norm(r.city))) return true;
+    const p = resolveDayLocation(r);
+    return !!p && !!where.point && haversine({ lat: p.lat, lon: p.lng }, { lat: where.point.lat, lon: where.point.lng }) <= SAME_NAME_MAX_KM;
+  };
   let best: R | null = null;
-  for (const r of recs) if (norm(r.name) === n && (!best || betterRec(r, best))) best = r;
+  for (const r of recs) if (norm(r.name) === n && near(r) && (!best || betterRec(r, best))) best = r;
   return best;
+}
+
+/** City words in a place name after its first comma ("Nishiki Market, Kyoto" → ["Kyoto"]). */
+function placeCities(locationName: string | null | undefined): string[] {
+  return (locationName ?? "").split(",").slice(1).map((p) => p.trim()).filter(Boolean);
 }
 
 const recKeys = (r: VisitRec) => [`r:${r.id}`, `n:${norm(r.name)}`, ...(r.provider_place_id ? [`p:${r.provider_place_id}`] : [])];
@@ -147,8 +167,9 @@ function betterRec(a: VisitRec, b: VisitRec): boolean {
 
 export function mergeTripVisits(args: {
   recs: readonly VisitRec[];
-  /** Counted trip days (past days, today included), in date order. */
-  days: ReadonlyArray<{ id: string; date: string }>;
+  /** Counted trip days (past days, today included), in date order, with the day's city
+   * (extractCity of its label; null on flight / unknown days). */
+  days: ReadonlyArray<{ id: string; date: string; city?: string | null }>;
   stopsByDayId: Record<string, readonly VisitStopRow[]>;
   expenses: readonly VisitExpenseRow[];
   tripStart: string;
@@ -202,20 +223,30 @@ export function mergeTripVisits(args: {
     setRec(item, r);
   }
 
-  const recFor = (linkedId: string | null | undefined, asStop: VisitStop): VisitRec | null => {
+  const recFor = (linkedId: string | null | undefined, asStop: VisitStop, dayCity: string | null | undefined): VisitRec | null => {
     if (linkedId) return recById.get(linkedId) ?? null;
-    return visitMatchRec(asStop, args.recs) ?? sameNameRec(stopPlaceName(asStop), args.recs);
+    return (
+      visitMatchRec(asStop, args.recs) ??
+      sameNameRec(stopPlaceName(asStop), args.recs, { cities: [dayCity, ...placeCities(asStop.location_name)], point: resolveDayLocation(asStop) })
+    );
+  };
+  /** A place without a recommendation folds by name only into another one without (never into a
+   * saved recommendation's item: that needs recFor's rules, e.g. not another city's "Ichiran"). */
+  const byNameNoRec = (name: string) => {
+    const it = byKey.get(`n:${norm(name)}`);
+    return it && !it.rec ? it : null;
   };
 
   // b. Stops of counted days.
   const dayDates = new Set(args.days.map((d) => d.date));
+  const cityOfDate = new Map(args.days.map((d) => [d.date, d.city ?? null] as const));
   for (const day of args.days) {
     for (const stop of args.stopsByDayId[day.id] ?? []) {
       if (!VISIT_STOP_TYPES.has(stop.entry_type) || excluded.stops.has(stop.id)) continue;
-      const rec = recFor(stop.linked_recommendation_id, stop as VisitStop);
+      const rec = recFor(stop.linked_recommendation_id, stop as VisitStop, day.city);
       if (rec?.status === "skipped") continue;
       const order = stop.display_order ?? 0;
-      let item: TripVisit | null = rec ? findRecItem(rec) : (byKey.get(`n:${norm(stopPlaceName(stop))}`) ?? null);
+      let item: TripVisit | null = rec ? findRecItem(rec) : byNameNoRec(stopPlaceName(stop));
       if (!item) {
         const name = rec?.name ?? stopPlaceName(stop);
         if (!name) continue;
@@ -237,13 +268,13 @@ export function mergeTripVisits(args: {
     const name = expensePlaceName(x);
     if (!name && !x.linked_recommendation_id) return;
     const asStop = expenseAsStop(x);
-    const rec = recFor(x.linked_recommendation_id, asStop);
+    const rec = recFor(x.linked_recommendation_id, asStop, cityOfDate.get(date));
     if (rec?.status === "skipped") return;
     if (x.linked_recommendation_id && !rec) return;
     const order = 10000 + i;
     let item: TripVisit | null = rec
       ? findRecItem(rec)
-      : (items.find((it) => it.date === date && stopNamesLinkedRec(asStop, { name: it.name })) ?? byKey.get(`n:${norm(name)}`) ?? null);
+      : (items.find((it) => it.date === date && stopNamesLinkedRec(asStop, { name: it.name })) ?? byNameNoRec(name));
     if (!item) {
       item = newItem(rec ? `rec:${rec.id}` : `expense:${x.id}`, rec?.name ?? name, date, order);
       if (!rec) register(item, [`n:${norm(name)}`]);

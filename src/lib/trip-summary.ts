@@ -449,7 +449,7 @@ export function buildTripSummary(args: {
   const knownCity = new Map([...cityDays.keys()].map((c) => [normName(c), c] as const));
   const countedDays = counted.flatMap((d) => {
     const id = dayIdByDate.get(d.date);
-    return id ? [{ id, date: d.date }] : [];
+    return id ? [{ id, date: d.date, city: cityOfDate.get(d.date) ?? null }] : [];
   });
   const visits = mergeTripVisits({
     recs: args.recs,
@@ -491,7 +491,7 @@ export function buildTripSummary(args: {
 
   return {
     phase, ...base, daysCounted, cities, route, visited, km, best, money, visits,
-    countedDays: countedDays.map((d) => ({ ...d, city: cityOfDate.get(d.date) ?? null })),
+    countedDays,
   };
 }
 

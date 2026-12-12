@@ -217,11 +217,47 @@ describe("hero photo candidates: trip places only", () => {
 });
 
 describe("same-name fallback (no second recommendation)", () => {
-  test("a located stop far from the saved point of the same name joins it", () => {
+  test("a located stop 0.3–5 km from the saved point of the same name joins it", () => {
     const recs = [rec("Ueno", { name: "Ueno Park", latitude: 35.71, longitude: 139.77 })];
-    const stopsByDayId = { d1: [stop("s", "d1", { title: "ueno park", latitude: 35.68, longitude: 139.70 })] };
+    const stopsByDayId = { d1: [stop("s", "d1", { title: "ueno park", latitude: 35.69, longitude: 139.76 })] }; // ~2.4 km
     const items = merge({ recs, stopsByDayId });
     expect(items.map((v) => [v.key, v.visited])).toEqual([["rec:Ueno", false]]);
+  });
+
+  test("farther than 5 km and no shared city → no match", () => {
+    const recs = [rec("Ueno", { name: "Ueno Park", latitude: 35.71, longitude: 139.77 })];
+    const stopsByDayId = { d1: [stop("s", "d1", { title: "ueno park", latitude: 35.68, longitude: 139.70 })] }; // ~7 km
+    expect(merge({ recs, stopsByDayId }).map((v) => v.key)).toEqual(["stop:s"]);
+  });
+
+  test("same city (day city = recommendation city), no points → match", () => {
+    const recs = [rec("Ichi", { name: "Ichiran", city: "קיוטו" })];
+    const days = [{ id: "d1", date: "2026-11-01", city: "קיוטו" }];
+    const stopsByDayId = { d1: [stop("s", "d1", { title: "Ichiran", entry_type: "food" })] };
+    expect(merge({ recs, days, stopsByDayId }).map((v) => v.key)).toEqual(["rec:Ichi"]);
+  });
+
+  test("Ichiran in Kyoto does not match a saved Ichiran in Tokyo (city, point, or both)", () => {
+    const tokyo = rec("IchiTokyo", { name: "Ichiran", city: "טוקיו", status: "visited", rating: 4, latitude: 35.6595, longitude: 139.7005 });
+    const days = [{ id: "d1", date: "2026-11-01", city: "קיוטו" }];
+    // Located stop in Kyoto (~365 km away), the day's city Kyoto.
+    const located = { d1: [stop("s", "d1", { title: "Ichiran", entry_type: "food", latitude: 35.0037, longitude: 135.7681 })] };
+    const items = merge({ recs: [tokyo], days, stopsByDayId: located });
+    expect(items.map((v) => [v.key, v.rec?.id ?? null, v.stops.map((x) => x.id)])).toEqual([
+      ["stop:s", null, ["s"]],
+      ["rec:IchiTokyo", "IchiTokyo", []],
+    ]);
+    // No point on the stop, only its city: still no match.
+    const unlocated = { d1: [stop("s", "d1", { title: "Ichiran", entry_type: "food", location_name: "Ichiran, Kyoto" })] };
+    expect(merge({ recs: [tokyo], days, stopsByDayId: unlocated }).find((v) => v.key === "stop:s")?.rec).toBe(null);
+    // The trip-close ✓ then creates the Kyoto place instead of marking the Tokyo one.
+  });
+
+  test("an expense naming Ichiran in Kyoto does not join the Tokyo one either", () => {
+    const tokyo = rec("IchiTokyo", { name: "Ichiran", city: "טוקיו", latitude: 35.6595, longitude: 139.7005 });
+    const days = [{ id: "d1", date: "2026-11-01", city: "קיוטו" }];
+    const expenses = [{ id: "e1", expense_date: "2026-11-01", category: "food", location_name: "Ichiran, Kyoto" }];
+    expect(merge({ recs: [tokyo], days, expenses }).map((v) => [v.key, v.rec?.id ?? null])).toEqual([["expense:e1", null]]);
   });
   test("different names stay separate", () => {
     const recs = [rec("Ueno", { name: "Ueno Park" })];
