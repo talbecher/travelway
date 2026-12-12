@@ -54,3 +54,18 @@ describe("summaryFileName", () => {
     expect(summaryFileName("  ")).toBe("travelway-summary.png");
   });
 });
+
+import { gradientStops } from "./summary-image";
+
+describe("gradientStops (destination theme → canvas)", () => {
+  test("hex colors in order, alpha kept", () => {
+    expect(gradientStops("linear-gradient(135deg, #1a1a2e, #e8614d22)")).toEqual(["#1a1a2e", "#e8614d22"]);
+  });
+  test("rgba colors", () => {
+    expect(gradientStops("linear-gradient(90deg, rgba(0,0,0,0.5), #fff)")).toEqual(["rgba(0,0,0,0.5)", "#fff"]);
+  });
+  test("missing or one color → fallback", () => {
+    expect(gradientStops(null)).toEqual(["#1a1614", "#E8614D22"]);
+    expect(gradientStops("#123456")).toEqual(["#1a1614", "#E8614D22"]);
+  });
+});

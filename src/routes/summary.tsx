@@ -1,28 +1,16 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { lazy, Suspense, useEffect, useMemo, useState } from "react";
-import { useQuery } from "@tanstack/react-query";
-import { Copy, Download, Loader2, Share2, Star } from "lucide-react";
+import { ClipboardCheck, Copy, Download, Image as ImageIcon, Loader2, Share2, Star } from "lucide-react";
 import { toast } from "sonner";
-import { supabase } from "@/integrations/supabase/client";
-import { useDays, useExpenses, useHotels, useRecs, useTrip } from "@/hooks/use-trip";
-import { useActiveTripId } from "@/hooks/use-active-trip";
-import { useActiveVersion } from "@/hooks/use-versions";
-import { useTodayKey } from "@/hooks/use-today-key";
+import { useTripSummaryData } from "@/hooks/use-trip-summary";
+import { getDestinationTheme, type DestinationTheme } from "@/lib/destination-theme";
+import { buildReviewDays, heroCandidates, reviewCount } from "@/lib/trip-visits";
+import { HeroGallery, PhotoCredit, useHeroPhoto, useMediaCache, type HeroPhoto } from "@/components/summary/HeroPicker";
 import { formatMoney, useBaseCurrency } from "@/lib/currency";
 import { CATEGORY_COLORS, CATEGORY_LABELS } from "@/lib/constants";
 import { shortDayLabel } from "@/lib/budget-daily";
-import {
-  budgetDiffLabel,
-  buildTripSummary,
-  dayCountLabel,
-  dayStopPoints,
-  flightDatesOf,
-  formatTripDates,
-  summaryShareText,
-  type SummaryStop,
-  type TripSummary,
-} from "@/lib/trip-summary";
-import { renderSummaryImage, summaryFileName, summaryStats } from "@/lib/summary-image";
+import { budgetDiffLabel, dayCountLabel, formatTripDates, summaryShareText, type TripSummary } from "@/lib/trip-summary";
+import { gradientStops, renderSummaryImage, summaryFileName, summaryStats, type HeroStyle } from "@/lib/summary-image";
 import { canCopyText, canShareFile, downloadFile, isEmbedded, makeFile, shareFile } from "@/lib/file-save";
 import { BottomSheet, BottomSheetFooter } from "@/components/BottomSheet";
 import { ClientOnly } from "@/components/ClientOnly";
@@ -43,76 +31,29 @@ export const Route = createFileRoute("/summary")({
   component: SummaryPage,
 });
 
-type EntryRow = SummaryStop & { display_order: number | null; created_at: string | null };
-
-/** Every stop of the active trip + version with the fields the read-time location needs. Read-only. */
-function useTripStops() {
-  const tripId = useActiveTripId();
-  const { version } = useActiveVersion(tripId);
-  return useQuery({
-    // Shares the ["day-entries-summary", tripId, versionId] prefix so itinerary edits refresh it.
-    queryKey: ["day-entries-summary", tripId, version?.id ?? null, "trip-summary"],
-    enabled: !!tripId && !!version?.id,
-    queryFn: async (): Promise<Record<string, EntryRow[]>> => {
-      const PAGE = 1000;
-      const map: Record<string, EntryRow[]> = {};
-      for (let from = 0; ; from += PAGE) {
-        const { data, error } = await supabase
-          .from("day_entries")
-          .select(
-            "id, day_id, entry_type, title, location_name, latitude, longitude, google_maps_url, linked_recommendation_id, linked_hotel_id, display_order, created_at, recommendations(latitude, longitude, google_maps_url), itinerary_days!inner(trip_id, version_id)",
-          )
-          .eq("itinerary_days.trip_id", tripId)
-          .eq("itinerary_days.version_id", version!.id)
-          .order("display_order")
-          .order("created_at")
-          .order("id")
-          .range(from, from + PAGE - 1);
-        if (error) throw error;
-        const rows = (data ?? []) as unknown as EntryRow[];
-        for (const e of rows) (map[e.day_id] ||= []).push(e);
-        if (rows.length < PAGE) break;
-      }
-      return map;
-    },
-  });
-}
-
 function SummaryPage() {
-  const tripQ = useTrip();
-  const daysQ = useDays();
-  const recsQ = useRecs();
-  const hotelsQ = useHotels();
-  const expensesQ = useExpenses();
-  const stopsQ = useTripStops();
-  const today = useTodayKey();
+  const { tripId, trip, summary, loading, recs, stopsByDayId, pointsByDayId, local } = useTripSummaryData();
   const currency = useBaseCurrency();
   const [shareOpen, setShareOpen] = useState(false);
+  const [pickOpen, setPickOpen] = useState(false);
 
-  const trip = tripQ.data;
-  const days = daysQ.data;
-  const stops = stopsQ.data;
-  const recs = recsQ.data;
-  const hotels = hotelsQ.data;
-  const expenses = expensesQ.data;
+  const theme = useMemo(() => getDestinationTheme(trip?.destination_country ?? ""), [trip?.destination_country]);
+  const candidates = useMemo(
+    () => (summary ? heroCandidates({ recs, stopsByDayId, visits: summary.visits }) : []),
+    [summary, recs, stopsByDayId],
+  );
+  // The saved choice counts only while it is still a candidate (visited / on the route, Places).
+  const heroRecId = local.local.heroRecId && candidates.some((c) => c.id === local.local.heroRecId) ? local.local.heroRecId : null;
+  // Google media of this visit, in memory only (the gallery and the hero share the requests).
+  const mediaCache = useMediaCache();
+  const fetched = useHeroPhoto(mediaCache, tripId, heroRecId, !!summary && summary.phase !== "before" && summary.phase !== "unknown");
+  const heroPhoto = fetched?.recId === heroRecId ? fetched : null;
 
-  const summary = useMemo<TripSummary | null>(() => {
-    if (!trip) return null;
-    const d = days ?? [];
-    const entries = stops ?? {};
-    const r = recs ?? [];
-    return buildTripSummary({
-      trip,
-      days: d,
-      pointsByDayId: dayStopPoints(d, entries, r, hotels ?? []),
-      flightDates: flightDatesOf(d, entries),
-      recs: r,
-      expenses: expenses ?? [],
-      today,
-    });
-  }, [trip, days, stops, recs, hotels, expenses, today]);
+  const toReview = useMemo(() => {
+    if (!summary) return 0;
+    return reviewCount(buildReviewDays({ visits: summary.visits, days: summary.countedDays, pointsByDayId, recs }));
+  }, [summary, pointsByDayId, recs]);
 
-  const loading = tripQ.isLoading || daysQ.isLoading || recsQ.isLoading || expensesQ.isLoading || (stopsQ.isLoading && stopsQ.fetchStatus === "fetching");
   if (loading) return <SummarySkeleton />;
   if (!trip || !summary) {
     return (
@@ -127,7 +68,12 @@ function SummaryPage() {
 
   return (
     <div className="summary-page mx-auto flex w-full max-w-[620px] flex-col gap-3 pb-28 pt-3" data-testid="summary-page">
-      <SummaryHero summary={summary} />
+      <SummaryHero
+        summary={summary}
+        theme={theme}
+        photo={heroPhoto}
+        onPick={summary.phase === "during" || summary.phase === "after" ? () => setPickOpen(true) : undefined}
+      />
 
       {summary.phase === "before" || summary.phase === "unknown" ? (
         <section className="rounded-2xl bg-card p-5 text-center shadow-sm" data-testid="summary-empty">
@@ -140,6 +86,16 @@ function SummaryPage() {
           <StatsGrid summary={summary} />
 
           <div className="grid grid-cols-1 gap-2">
+            {toReview > 0 && (
+              <Link
+                to="/summary/review"
+                data-testid="summary-review-link"
+                className="min-h-12 w-full rounded-2xl border border-[color:var(--accent)]/40 bg-[color:var(--accent)]/10 px-4 py-2.5 text-[14px] font-semibold text-[color:var(--accent)] inline-flex items-center justify-center gap-2"
+              >
+                <ClipboardCheck size={18} aria-hidden />
+                <span>השלימו מה עשיתם · <bdi>{toReview}</bdi> פריטים לבדיקה</span>
+              </Link>
+            )}
             <button
               type="button"
               onClick={() => setShareOpen(true)}
@@ -159,28 +115,82 @@ function SummaryPage() {
       )}
 
       <BottomSheet open={shareOpen} onOpenChange={setShareOpen} title="שיתוף הסיכום" handleOnly>
-        {shareOpen && <SharePreview summary={summary} money={money} onDone={() => setShareOpen(false)} />}
+        {shareOpen && (
+          <SharePreview
+            summary={summary}
+            money={money}
+            hero={{ gradient: theme.heroGradient, pattern: theme.patternEmoji }}
+            photoUrl={heroPhoto?.url ?? null}
+            onDone={() => setShareOpen(false)}
+          />
+        )}
+      </BottomSheet>
+
+      <BottomSheet open={pickOpen} onOpenChange={setPickOpen} title="בחר תמונה">
+        {pickOpen && (
+          <HeroGallery
+            cache={mediaCache}
+            tripId={tripId}
+            candidates={candidates}
+            selected={heroRecId}
+            themeBackground={heroBackground(theme)}
+            themeEmoji={theme.patternEmoji}
+            onSelect={(choice) => {
+              local.setHero(choice?.recId ?? null);
+              setPickOpen(false);
+            }}
+          />
+        )}
       </BottomSheet>
     </div>
   );
 }
 
-function SummaryHero({ summary: s }: { summary: TripSummary }) {
-  // The photo is only a background: when it fails to load, the gradient stays.
-  const [photoOk, setPhotoOk] = useState(true);
-  useEffect(() => setPhotoOk(true), [s.heroPhoto]);
-  const photo = s.heroPhoto && photoOk ? s.heroPhoto : null;
+/** The page hero's background: the destination theme gradient over its first color. */
+function heroBackground(theme: DestinationTheme): string {
+  const first = gradientStops(theme.heroGradient)[0];
+  return `${theme.heroGradient}, ${first}`;
+}
+
+function SummaryHero({
+  summary: s,
+  theme,
+  photo,
+  onPick,
+}: {
+  summary: TripSummary;
+  theme: DestinationTheme;
+  photo: HeroPhoto | null;
+  onPick?: () => void;
+}) {
+  // The photo is only a background: when it fails to load, the theme background stays.
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
+  const url = photo && photo.url !== failedUrl ? photo.url : null;
   const dates = formatTripDates(s.start, s.end);
   return (
     <section
       className="relative overflow-hidden rounded-3xl text-white shadow-sm"
-      style={{ background: "linear-gradient(135deg, var(--accent), #9E3A2B)" }}
+      style={{ background: heroBackground(theme) }}
       data-testid="summary-hero"
+      data-hero={url ? "photo" : "theme"}
     >
-      {photo && (
-        <img src={photo} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" onError={() => setPhotoOk(false)} />
+      {url ? (
+        <img src={url} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailedUrl(url)} />
+      ) : (
+        <span className="pointer-events-none absolute -left-3 top-2 text-[110px] leading-none opacity-20 select-none" aria-hidden>{theme.patternEmoji}</span>
       )}
-      <div className="absolute inset-0" style={{ background: "linear-gradient(180deg, rgba(0,0,0,0.15) 0%, rgba(0,0,0,0.65) 100%)" }} />
+      <div className="absolute inset-0" style={{ background: "linear-gradient(180deg, rgba(0,0,0,0.10) 0%, rgba(0,0,0,0.62) 100%)" }} />
+      {onPick && (
+        <button
+          type="button"
+          onClick={onPick}
+          data-testid="summary-pick-photo"
+          className="absolute left-3 top-3 z-10 inline-flex min-h-11 items-center gap-1.5 rounded-full bg-black/40 px-3.5 text-[13px] font-medium text-white backdrop-blur-sm"
+        >
+          <ImageIcon size={16} aria-hidden />
+          בחר תמונה
+        </button>
+      )}
       <div className="relative flex min-h-[200px] flex-col justify-end gap-1 p-5">
         <p className="text-[12px] font-medium opacity-90">
           {s.phase === "during" ? `סיכום עד עכשיו · יום ${s.daysCounted} מתוך ${s.tripDays}` : s.phase === "after" ? "הטיול הסתיים 🎉" : "סיכום הטיול"}
@@ -191,6 +201,7 @@ function SummaryHero({ summary: s }: { summary: TripSummary }) {
             .filter(Boolean)
             .flatMap((x, i) => (i > 0 ? [" · ", x] : [x]))}
         </p>
+        {url && photo && <PhotoCredit authors={photo.authors} className="mt-1 text-[10px] opacity-80" />}
       </div>
     </section>
   );
@@ -278,7 +289,7 @@ function CitiesSection({ summary: s, money }: { summary: TripSummary; money: (n:
               <span className="shrink-0 text-[12px] text-muted-foreground">{dayCountLabel(c.days)}</span>
             </div>
             <div className="mt-2 flex flex-wrap gap-x-4 gap-y-1 text-[13px]">
-              <span>📍 {c.visitedCount === 1 ? "מקום אחד" : `${c.visitedCount} מקומות`}</span>
+              {c.visitedCount > 0 && <span>📍 {c.visitedCount === 1 ? "מקום אחד" : `${c.visitedCount} מקומות`}</span>}
               {c.avgPerDay != null && <span>💰 <bdi>{money(c.avgPerDay)}</bdi> ליום</span>}
             </div>
             {c.topNames.length > 0 && <p className="mt-1 truncate text-[12px] text-muted-foreground">{c.topNames.join(" · ")}</p>}
@@ -352,7 +363,19 @@ function MoneyCard({ summary: s, money }: { summary: TripSummary; money: (n: num
 type Built = { url: string; blob: Blob; file: File | null; canShare: boolean };
 
 /** Draws the share image once per opening, shows it, then shares / saves it. Read-only. */
-function SharePreview({ summary, money, onDone }: { summary: TripSummary; money: (n: number) => string; onDone: () => void }) {
+function SharePreview({
+  summary,
+  money,
+  hero,
+  photoUrl,
+  onDone,
+}: {
+  summary: TripSummary;
+  money: (n: number) => string;
+  hero: HeroStyle;
+  photoUrl: string | null;
+  onDone: () => void;
+}) {
   const [built, setBuilt] = useState<Built | null>(null);
   const [failed, setFailed] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -363,7 +386,7 @@ function SharePreview({ summary, money, onDone }: { summary: TripSummary; money:
     let alive = true;
     let url: string | null = null;
     const theme = document.documentElement.classList.contains("dark") ? "dark" : "light";
-    renderSummaryImage(summary, { theme, photoUrl: summary.heroPhoto })
+    renderSummaryImage(summary, { theme, hero, photoUrl })
       .then(({ blob }) => {
         if (!alive) return;
         url = URL.createObjectURL(blob);
@@ -375,6 +398,7 @@ function SharePreview({ summary, money, onDone }: { summary: TripSummary; money:
       alive = false;
       if (url) URL.revokeObjectURL(url);
     };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- drawn once per opening
   }, [summary]);
 
   const share = async () => {

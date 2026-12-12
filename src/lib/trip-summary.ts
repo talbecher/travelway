@@ -16,6 +16,9 @@
  * - Kilometres (approximate): straight-line distance between consecutive located stops of each
  *   counted day (flight entries skipped), plus the straight-line distances between the centers
  *   of consecutive city stays. A city's center is the mean of its days' stop points.
+ *   Outliers: a point more than KM_OUTLIER_KM from the median of all counted points (median
+ *   latitude, median longitude) is dropped everywhere (a wrong geocode or a home point), and a
+ *   single hop longer than KM_MAX_HOP is not counted (kmSegments lists both for review).
  * - Best: up to 5 visited places with a rating, highest first, then earliest visit.
  * - Money: budget-daily numbers — total (prepaid included), average per day (computePace,
  *   prepaid excluded), most expensive trip day, top 3 categories by share of the total, and
@@ -34,7 +37,7 @@ import {
 import { haversine } from "./geo";
 import { stopPoint, withReadLocations, type ReadLocationStop } from "./home-stop-location";
 import type { NightHotel, SavedRecLocation } from "./day-location";
-import { resolveDayLocation } from "./day-location";
+import { mergeTripVisits, rankVisits, type LocalExclusions, type TripVisit, type VisitExpenseRow, type VisitSource, type VisitStopRow } from "./trip-visits";
 
 export type SummaryPhase = "before" | "during" | "after" | "unknown";
 
@@ -45,6 +48,14 @@ export type SummaryTrip = {
   end_date: string | null;
   total_budget_ils: number | string | null;
 };
+
+/** An expense row: budget fields, plus the place fields "מה עשינו" reads when present. */
+export type SummaryExpense = DailyExpenseInput & Partial<Omit<VisitExpenseRow, "expense_date" | "category">>;
+
+/** Expenses with an id, as trip-visits rows. */
+function placeExpenses(expenses: readonly SummaryExpense[]): VisitExpenseRow[] {
+  return expenses.flatMap((x) => (x.id ? [{ ...x, id: x.id }] : []));
+}
 
 export type SummaryDay = { id: string; date: string; day_number: number; city_label: string | null };
 
@@ -59,16 +70,21 @@ export type SummaryRec = SavedRecLocation & {
 };
 
 export type VisitedPlace = {
+  /** trip-visits item key ("rec:<id>", "stop:<id>", "expense:<id>"). */
   id: string;
   name: string;
+  /** The recommendation behind the place, if any. */
+  recId: string | null;
   rating: number | null;
   review: string | null;
-  /** Local date of the visit (YYYY-MM-DD); null when visited_at is not set. */
+  /** Trip day of the place (stop / expense day, else the visit date); null when unknown. */
   date: string | null;
+  /** Order within the day (stops first, by display order). */
+  order: number;
   /** City of that trip day, else the recommendation's own city. */
   city: string | null;
   point: LatLng | null;
-  photo: string | null;
+  sources: VisitSource[];
 };
 
 export type CitySummary = {
@@ -115,7 +131,10 @@ export type TripSummary = {
   km: number;
   best: VisitedPlace[];
   money: MoneySummary;
-  heroPhoto: string | null;
+  /** The merged places behind `visited` (for "סגירת טיול"). */
+  visits: TripVisit[];
+  /** Counted days with their id and budget city (null on flight / unknown days). */
+  countedDays: Array<{ id: string; date: string; city: string | null }>;
 };
 
 // ---------------------------------------------------------------- helpers
@@ -131,13 +150,99 @@ export function localDateOf(ts: string | null | undefined): string | null {
 
 const normName = (s: string | null | undefined) => (s ?? "").trim().toLowerCase().replace(/\s+/g, " ");
 
-/** Distance along points in order, km. */
-export function pathKm(points: readonly LatLng[]): number {
+const distKm = (a: LatLng, b: LatLng) => haversine({ lat: a.lat, lon: a.lng }, { lat: b.lat, lon: b.lng });
+
+/** A point farther than this from the trip's median point is left out (outside the destination). */
+export const KM_OUTLIER_KM = 1500;
+/** A single hop longer than this is not counted. */
+export const KM_MAX_HOP = 800;
+
+/** Distance along points in order, km; hops longer than `maxHop` are skipped. */
+export function pathKm(points: readonly LatLng[], maxHop = Infinity): number {
   let total = 0;
   for (let i = 1; i < points.length; i++) {
-    total += haversine({ lat: points[i - 1].lat, lon: points[i - 1].lng }, { lat: points[i].lat, lon: points[i].lng });
+    const d = distKm(points[i - 1], points[i]);
+    if (d <= maxHop) total += d;
   }
   return total;
+}
+
+const median = (xs: number[]): number => {
+  const v = xs.slice().sort((a, b) => a - b);
+  const m = v.length >> 1;
+  return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+};
+
+/** Median latitude and median longitude of the points; null without points. */
+export function medianPoint(points: readonly LatLng[]): LatLng | null {
+  if (points.length === 0) return null;
+  return { lat: median(points.map((p) => p.lat)), lng: median(points.map((p) => p.lng)) };
+}
+
+/** A located stop with the label used in the km report. */
+export type NamedPoint = LatLng & { label?: string };
+
+export type KmSegment = {
+  kind: "day" | "city";
+  /** Day date for "day" segments. */
+  date: string | null;
+  from: string;
+  to: string;
+  km: number;
+  /** false: longer than KM_MAX_HOP, not added. */
+  counted: boolean;
+};
+
+/**
+ * Kilometre breakdown. Points far from the median are dropped first (`dropped`); city centers are
+ * the mean of each city's kept points; hops longer than KM_MAX_HOP stay listed but uncounted.
+ */
+export function kmSegments(
+  days: ReadonlyArray<{ date: string; city: string | null; points: readonly NamedPoint[] }>,
+): {
+  km: number;
+  segments: KmSegment[];
+  dropped: Array<NamedPoint & { date: string; kmFromMedian: number }>;
+  centers: Map<string, LatLng | null>;
+  stays: string[];
+} {
+  const mid = medianPoint(days.flatMap((d) => d.points));
+  const dropped: Array<NamedPoint & { date: string; kmFromMedian: number }> = [];
+  const kept = days.map((d) => ({
+    ...d,
+    points: d.points.filter((p) => {
+      const off = mid ? distKm(mid, p) : 0;
+      if (off <= KM_OUTLIER_KM) return true;
+      dropped.push({ ...p, date: d.date, kmFromMedian: off });
+      return false;
+    }),
+  }));
+  const segments: KmSegment[] = [];
+  const label = (p: NamedPoint, i: number) => p.label?.trim() || `נקודה ${i + 1}`;
+  for (const d of kept) {
+    for (let i = 1; i < d.points.length; i++) {
+      const km = distKm(d.points[i - 1], d.points[i]);
+      segments.push({ kind: "day", date: d.date, from: label(d.points[i - 1], i - 1), to: label(d.points[i], i), km, counted: km <= KM_MAX_HOP });
+    }
+  }
+  const stays: string[] = [];
+  const cityPoints = new Map<string, LatLng[]>();
+  for (const d of kept) {
+    if (!d.city) continue;
+    if (stays[stays.length - 1] !== d.city) stays.push(d.city);
+    const pts = cityPoints.get(d.city) ?? [];
+    pts.push(...d.points);
+    cityPoints.set(d.city, pts);
+  }
+  const centers = new Map<string, LatLng | null>();
+  for (const [c, pts] of cityPoints) centers.set(c, mean(pts));
+  const located = stays.map((c) => ({ c, p: centers.get(c) ?? null })).filter((x): x is { c: string; p: LatLng } => !!x.p);
+  for (let i = 1; i < located.length; i++) {
+    const km = distKm(located[i - 1].p, located[i].p);
+    segments.push({ kind: "city", date: null, from: located[i - 1].c, to: located[i].c, km, counted: km <= KM_MAX_HOP });
+  }
+  const km = segments.reduce((sum, x) => sum + (x.counted ? x.km : 0), 0);
+  return { km, segments, dropped, centers, stays };
 }
 
 function mean(points: readonly LatLng[]): LatLng | null {
@@ -186,14 +291,15 @@ export function dayStopPoints<H extends NightHotel>(
   entriesByDay: Record<string, readonly SummaryStop[]>,
   recs: readonly SavedRecLocation[],
   hotels: readonly H[],
-): Record<string, LatLng[]> {
-  const out: Record<string, LatLng[]> = {};
+): Record<string, NamedPoint[]> {
+  const out: Record<string, NamedPoint[]> = {};
   for (const d of days) {
     const entries = (entriesByDay[d.id] ?? []).filter((e) => e.entry_type !== "flight");
     if (entries.length === 0) continue;
-    const pts = withReadLocations(entries, { recs, hotels, date: d.date })
-      .map((e) => stopPoint(e))
-      .filter((p): p is LatLng => !!p);
+    const pts = withReadLocations(entries, { recs, hotels, date: d.date }).flatMap((e): NamedPoint[] => {
+      const p = stopPoint(e);
+      return p ? [{ ...p, label: e.title }] : [];
+    });
     if (pts.length > 0) out[d.id] = pts;
   }
   return out;
@@ -259,11 +365,16 @@ export function buildTripSummary(args: {
   trip: SummaryTrip;
   days: readonly SummaryDay[];
   /** dayStopPoints result. */
-  pointsByDayId: Record<string, LatLng[]>;
+  pointsByDayId: Record<string, NamedPoint[]>;
   flightDates: ReadonlySet<string>;
   recs: readonly SummaryRec[];
-  expenses: readonly DailyExpenseInput[];
+  /** Expenses; rows with an id also feed "מה עשינו" (place expenses). */
+  expenses: readonly SummaryExpense[];
   today: string;
+  /** Day stops by day id (attraction / food on counted days count as places). */
+  stopsByDayId?: Record<string, readonly VisitStopRow[]>;
+  /** Stops / expenses marked "לא נספר" on this device. */
+  excluded?: LocalExclusions;
 }): TripSummary {
   const { trip, today } = args;
   const span = tripSpan(trip.start_date, trip.end_date);
@@ -311,70 +422,77 @@ export function buildTripSummary(args: {
   };
 
   if (phase === "before" || phase === "unknown" || !span) {
-    return { phase, ...base, daysCounted: 0, cities: [], route: [], visited: [], km: 0, best: [], money, heroPhoto: null };
+    return { phase, ...base, daysCounted: 0, cities: [], route: [], visited: [], km: 0, best: [], money, visits: [], countedDays: [] };
   }
 
   // Cities: budget city per day, never a flight day.
   const dayIdByDate = new Map<string, string>();
   for (const d of args.days) if (!dayIdByDate.has(d.date)) dayIdByDate.set(d.date, d.id);
-  const pointsOfDate = (date: string): LatLng[] => {
+  const pointsOfDate = (date: string): NamedPoint[] => {
     const id = dayIdByDate.get(date);
     return id ? args.pointsByDayId[id] ?? [] : [];
   };
   const cityOfDate = new Map<string, string>();
-  const stays: string[] = [];
   const cityDays = new Map<string, number>();
-  const cityPoints = new Map<string, LatLng[]>();
   for (const d of counted) {
     if (!d.city || d.isFlight) continue;
     cityOfDate.set(d.date, d.city);
-    if (stays[stays.length - 1] !== d.city) stays.push(d.city);
     cityDays.set(d.city, (cityDays.get(d.city) ?? 0) + 1);
-    const pts = cityPoints.get(d.city) ?? [];
-    pts.push(...pointsOfDate(d.date));
-    cityPoints.set(d.city, pts);
   }
-  const centers = new Map<string, LatLng | null>();
-  for (const [c, pts] of cityPoints) centers.set(c, mean(pts));
-  const route = stays.map((city) => ({ city, center: centers.get(city) ?? null }));
 
-  // Kilometres: within each counted day, then between consecutive located city stays.
-  let km = 0;
-  for (const d of counted) km += pathKm(pointsOfDate(d.date));
-  km += pathKm(route.map((r) => r.center).filter((p): p is LatLng => !!p));
+  // Kilometres (and city centers) without far-off points; see kmSegments.
+  const kmInfo = kmSegments(counted.map((d) => ({ date: d.date, city: cityOfDate.get(d.date) ?? null, points: pointsOfDate(d.date) })));
+  const { km, centers } = kmInfo;
+  const route = kmInfo.stays.map((city) => ({ city, center: centers.get(city) ?? null }));
 
-  // Visited places of this trip (only a visit dated before the start is left out).
+  // "מה עשינו": visited recommendations + stops + expenses that name a place (trip-visits).
   const knownCity = new Map([...cityDays.keys()].map((c) => [normName(c), c] as const));
-  const visited: VisitedPlace[] = visitedPlaces(args.recs, trip.start_date!).map((r) => ({
-    id: r.id,
-    name: r.name,
-    rating: r.rating ?? null,
-    review: r.review?.trim() || null,
-    date: r.date,
-    city: (r.date ? cityOfDate.get(r.date) : undefined) ?? knownCity.get(normName(r.city)) ?? (r.city?.trim() || null),
-    point: resolveDayLocation(r),
-    photo: r.photo_url ?? null,
+  const countedDays = counted.flatMap((d) => {
+    const id = dayIdByDate.get(d.date);
+    return id ? [{ id, date: d.date, city: cityOfDate.get(d.date) ?? null }] : [];
+  });
+  const visits = mergeTripVisits({
+    recs: args.recs,
+    days: countedDays,
+    stopsByDayId: args.stopsByDayId ?? {},
+    expenses: placeExpenses(args.expenses),
+    tripStart: trip.start_date!,
+    excluded: args.excluded,
+  });
+  const visited: VisitedPlace[] = visits.map((v) => ({
+    id: v.key,
+    name: v.name,
+    recId: v.rec?.id ?? null,
+    rating: v.rating,
+    review: v.review,
+    date: v.date,
+    order: v.order,
+    city: (v.date ? cityOfDate.get(v.date) : undefined) ?? knownCity.get(normName(v.rec?.city)) ?? (v.rec?.city?.trim() || null),
+    point: v.point,
+    sources: v.sources,
   }));
 
   const byBudgetCity = new Map(cityBreakdown(counted).map((c) => [c.city, c] as const));
   const cities: CitySummary[] = [...cityDays.keys()].map((name) => {
     const here = visited.filter((v) => v.city === name);
-    const ranked = here.slice().sort((a, b) => (b.rating ?? 0) - (a.rating ?? 0) || compareVisitDate(a.date, b.date));
     const spend = byBudgetCity.get(name);
     return {
       name,
       days: cityDays.get(name) ?? 0,
       visitedCount: here.length,
-      topNames: ranked.slice(0, 3).map((v) => v.name),
+      topNames: rankVisits(here).slice(0, 3).map((v) => v.name),
       avgPerDay: spend && spend.total > 0 ? spend.average : null,
       center: centers.get(name) ?? null,
     };
   });
 
+  // Best: rated places only, highest first, then the earlier day.
   const best = bestPlaces(visited, 5);
-  const heroPhoto = best.find((v) => v.photo)?.photo ?? visited.find((v) => v.photo)?.photo ?? null;
 
-  return { phase, ...base, daysCounted, cities, route, visited, km, best, money, heroPhoto };
+  return {
+    phase, ...base, daysCounted, cities, route, visited, km, best, money, visits,
+    countedDays,
+  };
 }
 
 // ---------------------------------------------------------------- share text

@@ -9,6 +9,9 @@ import {
   flightDatesOf,
   formatKm,
   kmNumber,
+  kmSegments,
+  medianPoint,
+  KM_MAX_HOP,
   formatTripDates,
   localDateOf,
   pathKm,
@@ -164,6 +167,53 @@ describe("kilometres", () => {
   });
 });
 
+describe("km outliers", () => {
+  const NY = { lat: 40.74, lng: -73.99, label: "NY" };
+  const TLV = { lat: 32.0, lng: 34.88, label: "TLV" };
+  const t = (lat, lng, label) => ({ lat, lng, label });
+
+  test("medianPoint", () => {
+    expect(medianPoint([])).toBeNull();
+    expect(medianPoint([t(1, 10), t(3, 30), t(2, 20)])).toEqual({ lat: 2, lng: 20 });
+    expect(medianPoint([t(1, 10), t(3, 30)])).toEqual({ lat: 2, lng: 20 });
+  });
+
+  test("a point >1,500 km from the median is dropped from hops and city centers", () => {
+    const a = t(35.66, 139.7, "a"), b = t(35.7, 139.8, "b");
+    const info = kmSegments([
+      { date: "2026-11-02", city: "טוקיו", points: [a, NY, b] },
+      { date: "2026-11-03", city: "טוקיו", points: [b, TLV] },
+    ]);
+    expect(info.dropped.map((p) => p.label).sort()).toEqual(["NY", "TLV"]);
+    expect(info.km).toBeCloseTo(km(a, b), 6);
+    expect(info.centers.get("טוקיו").lat).toBeCloseTo((a.lat + b.lat + b.lat) / 3, 9);
+    expect(info.segments.map((g) => [g.from, g.to])).toEqual([["a", "b"]]);
+  });
+
+  test("a single hop over 800 km is listed but not counted (day and city chain)", () => {
+    // Five points around Tokyo keep the median there; Sapporo (~830 km) stays inside 1,500 km.
+    const tokyo = [t(35.68, 139.76, "t1"), t(35.69, 139.7, "t2"), t(35.66, 139.73, "t3")];
+    const sapporo = t(43.06, 141.35, "sapporo");
+    const info = kmSegments([
+      { date: "d1", city: "טוקיו", points: tokyo },
+      { date: "d2", city: "סאפורו", points: [sapporo] },
+      { date: "d3", city: null, points: [tokyo[0], sapporo] },
+    ]);
+    expect(info.dropped).toEqual([]);
+    const long = info.segments.filter((g) => !g.counted);
+    expect(long.length).toBe(2); // the d3 hop and the Tokyo → Sapporo city hop
+    expect(long.every((g) => g.km > KM_MAX_HOP)).toBe(true);
+    expect(info.km).toBeCloseTo(info.segments.filter((g) => g.counted).reduce((x, g) => x + g.km, 0), 9);
+  });
+
+  test("summary total ignores an injected far-off stop", () => {
+    const t1 = t(35.66, 139.7, "t1"), t2 = t(35.71, 139.8, "t2");
+    const clean = buildTripSummary(base({ pointsByDayId: { d2: [t1, t2], d3: [t2, t1] } }));
+    const dirty = buildTripSummary(base({ pointsByDayId: { d2: [t1, NY, t2], d3: [t2, t1] } }));
+    expect(dirty.km).toBeCloseTo(clean.km, 9);
+  });
+});
+
 describe("visited places", () => {
   test("only visited of the trip, one per place (name or provider id); best row kept", () => {
     const recs = [
@@ -250,11 +300,6 @@ describe("visited places", () => {
     expect(s.cities[0].topNames).toEqual(["p4", "p3", "p2"]);
   });
 
-  test("hero photo: best rated with a photo first", () => {
-    const recs = [rec("a", { rating: 2, photo_url: "a.jpg" }), rec("b", { rating: 5, photo_url: "b.jpg" }), rec("c", { rating: 5 })];
-    expect(buildTripSummary(base({ recs })).heroPhoto).toBe("b.jpg");
-    expect(buildTripSummary(base({ recs: [rec("z")] })).heroPhoto).toBeNull();
-  });
 });
 
 describe("money", () => {
@@ -338,7 +383,7 @@ describe("stop points", () => {
     const recs = [{ id: "r1", name: "Senso-ji", city: null, latitude: 35.71, longitude: 139.79, google_maps_url: null }];
     const pts = dayStopPoints(days, entriesByDay, recs, []);
     expect(pts.d1).toBeUndefined();
-    expect(pts.d2).toEqual([{ lat: 35.6, lng: 139.7 }, { lat: 35.71, lng: 139.79 }]);
+    expect(pts.d2).toEqual([{ lat: 35.6, lng: 139.7, label: "x" }, { lat: 35.71, lng: 139.79, label: "Senso" }]);
     expect([...flightDatesOf(days, entriesByDay)]).toEqual(["2026-11-01"]);
   });
 });
