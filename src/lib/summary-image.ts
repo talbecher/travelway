@@ -3,9 +3,10 @@
  * Browser-only for drawing; the text layout helpers at the top are pure and unit-tested.
  *
  * No map (tile servers do not allow reading pixels back). The hero background is the trip's
- * destination theme (getDestinationTheme). A photo the user picked is loaded with
- * crossOrigin="anonymous": a server without CORS fails the load, so the canvas is never
- * tainted and the theme background is drawn instead. Text is drawn with direction "rtl";
+ * destination theme (getDestinationTheme), or the trip's uploaded cover / the picked Google photo.
+ * The photo is loaded with crossOrigin="anonymous", else fetched as a Blob (CORS mode) and decoded
+ * with createImageBitmap; a server without CORS fails both, so the canvas is never tainted and
+ * the theme background is drawn instead. Text is drawn with direction "rtl";
  * numbers, money and dates are drawn LTR so "~" and "₪" stay in place.
  */
 import { dayCountLabel, formatTripDates, kmNumber, type TripSummary } from "./trip-summary";
@@ -141,10 +142,40 @@ function star(ctx: CanvasRenderingContext2D, cx: number, cy: number, r: number, 
   ctx.fill();
 }
 
-function drawCover(ctx: CanvasRenderingContext2D, img: HTMLImageElement, w: number, h: number) {
-  const scale = Math.max(w / img.naturalWidth, h / img.naturalHeight);
+/** A decoded hero photo: an <img> loaded with CORS, or an ImageBitmap from a fetched Blob. */
+type Photo = { source: CanvasImageSource; width: number; height: number };
+
+/**
+ * Second try when the CORS <img> load failed: fetch the bytes (CORS mode) into a Blob and decode
+ * them with createImageBitmap. Pixels from a successful CORS fetch never taint the canvas. A
+ * server without CORS fails here too, and the picture is drawn without the photo.
+ */
+async function loadViaFetch(url: string, timeoutMs = 8000): Promise<Photo | null> {
+  if (typeof createImageBitmap !== "function" || typeof fetch !== "function") return null;
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { mode: "cors", credentials: "omit", signal: ctrl.signal });
+    if (!res.ok) return null;
+    const bmp = await createImageBitmap(await res.blob());
+    return bmp.width > 0 ? { source: bmp, width: bmp.width, height: bmp.height } : null;
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function loadPhoto(url: string): Promise<Photo | null> {
+  const img = await loadImage(url);
+  if (img) return { source: img, width: img.naturalWidth, height: img.naturalHeight };
+  return loadViaFetch(url);
+}
+
+function drawCover(ctx: CanvasRenderingContext2D, img: Photo, w: number, h: number) {
+  const scale = Math.max(w / img.width, h / img.height);
   const sw = w / scale, sh = h / scale;
-  ctx.drawImage(img, (img.naturalWidth - sw) / 2, (img.naturalHeight - sh) / 2, sw, sh, 0, 0, w, h);
+  ctx.drawImage(img.source, (img.width - sw) / 2, (img.height - sh) / 2, sw, sh, 0, 0, w, h);
 }
 
 function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, o: { size: number; weight?: number; color: string; align?: CanvasTextAlign; dir?: CanvasDirection }) {
@@ -157,7 +188,7 @@ function text(ctx: CanvasRenderingContext2D, s: string, x: number, y: number, o:
 
 export type HeroStyle = { gradient: string; pattern?: string | null };
 
-function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, photo: HTMLImageElement | null, hero: HeroStyle | null) {
+function draw(ctx: CanvasRenderingContext2D, s: TripSummary, p: ImagePalette, photo: Photo | null, hero: HeroStyle | null) {
   const W = IMAGE_WIDTH, H = IMAGE_HEIGHT, PAD = 64, R = W - PAD;
   ctx.textBaseline = "alphabetic";
   ctx.fillStyle = p.background;
@@ -297,7 +328,7 @@ export async function renderSummaryImage(
   const ctx = canvas.getContext("2d");
   if (!ctx) throw new Error("canvas unavailable");
   const palette = PALETTES[opts.theme];
-  const photo = opts.photoUrl ? await loadImage(opts.photoUrl) : null;
+  const photo = opts.photoUrl ? await loadPhoto(opts.photoUrl) : null;
   draw(ctx, s, palette, photo, hero);
   try {
     return { blob: await toBlob(canvas), withPhoto: !!photo };

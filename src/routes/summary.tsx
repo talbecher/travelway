@@ -6,6 +6,8 @@ import { useTripSummaryData } from "@/hooks/use-trip-summary";
 import { getDestinationTheme, type DestinationTheme } from "@/lib/destination-theme";
 import { buildReviewDays, heroCandidates, reviewCount } from "@/lib/trip-visits";
 import { HeroGallery, PhotoCredit, useHeroPhoto, useMediaCache, type HeroPhoto } from "@/components/summary/HeroPicker";
+import { useCoverActions, useCoverUrl } from "@/hooks/use-trip-cover";
+import { pickHeroSource, type HeroSource } from "@/lib/trip-cover";
 import { formatMoney, useBaseCurrency } from "@/lib/currency";
 import { CATEGORY_COLORS, CATEGORY_LABELS } from "@/lib/constants";
 import { shortDayLabel } from "@/lib/budget-daily";
@@ -48,6 +50,16 @@ function SummaryPage() {
   const mediaCache = useMediaCache();
   const fetched = useHeroPhoto(mediaCache, tripId, heroRecId, !!summary && summary.phase !== "before" && summary.phase !== "unknown");
   const heroPhoto = fetched?.recId === heroRecId ? fetched : null;
+  // The trip's uploaded cover (shared by all members) comes first, then the Google pick, then the theme.
+  const coverPath = (trip as { cover_photo_path?: string | null } | undefined)?.cover_photo_path ?? null;
+  const cover = useCoverUrl(tripId, coverPath);
+  const coverActions = useCoverActions(tripId, coverPath);
+  const source = pickHeroSource({
+    coverPath,
+    coverUrl: cover.url,
+    coverFailed: cover.failed,
+    google: heroPhoto ? { recId: heroPhoto.recId, url: heroPhoto.url } : null,
+  });
 
   const toReview = useMemo(() => {
     if (!summary) return 0;
@@ -71,7 +83,9 @@ function SummaryPage() {
       <SummaryHero
         summary={summary}
         theme={theme}
-        photo={heroPhoto}
+        source={source}
+        googlePhoto={heroPhoto}
+        onCoverError={cover.onError}
         onPick={summary.phase === "during" || summary.phase === "after" ? () => setPickOpen(true) : undefined}
       />
 
@@ -120,7 +134,7 @@ function SummaryPage() {
             summary={summary}
             money={money}
             hero={{ gradient: theme.heroGradient, pattern: theme.patternEmoji }}
-            photoUrl={heroPhoto?.url ?? null}
+            photoUrl={source.url}
             onDone={() => setShareOpen(false)}
           />
         )}
@@ -139,6 +153,14 @@ function SummaryPage() {
               local.setHero(choice?.recId ?? null);
               setPickOpen(false);
             }}
+            cover={{
+              path: coverPath,
+              url: cover.url,
+              busy: coverActions.busy,
+              // Close the sheet once done, so the toast's "בטל" is not under a modal sheet.
+              onUpload: (file) => void coverActions.upload(file).then((ok) => ok && setPickOpen(false)),
+              onRemove: () => void coverActions.remove().then((ok) => ok && setPickOpen(false)),
+            }}
           />
         )}
       </BottomSheet>
@@ -155,27 +177,32 @@ function heroBackground(theme: DestinationTheme): string {
 function SummaryHero({
   summary: s,
   theme,
-  photo,
+  source,
+  googlePhoto,
+  onCoverError,
   onPick,
 }: {
   summary: TripSummary;
   theme: DestinationTheme;
-  photo: HeroPhoto | null;
+  source: HeroSource;
+  googlePhoto: HeroPhoto | null;
+  onCoverError: () => void;
   onPick?: () => void;
 }) {
-  // The photo is only a background: when it fails to load, the theme background stays.
+  // The photo is only a background: when it fails to load, the theme background stays
+  // (an uploaded cover is signed again once first: its URL may have expired).
   const [failedUrl, setFailedUrl] = useState<string | null>(null);
-  const url = photo && photo.url !== failedUrl ? photo.url : null;
+  const url = source.url && source.url !== failedUrl ? source.url : null;
   const dates = formatTripDates(s.start, s.end);
   return (
     <section
       className="relative overflow-hidden rounded-3xl text-white shadow-sm"
       style={{ background: heroBackground(theme) }}
       data-testid="summary-hero"
-      data-hero={url ? "photo" : "theme"}
+      data-hero={url ? source.kind : "theme"}
     >
       {url ? (
-        <img src={url} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => setFailedUrl(url)} />
+        <img src={url} alt="" aria-hidden className="absolute inset-0 h-full w-full object-cover" referrerPolicy="no-referrer" onError={() => (source.kind === "cover" ? onCoverError() : setFailedUrl(url))} />
       ) : (
         <span className="pointer-events-none absolute -left-3 top-2 text-[110px] leading-none opacity-20 select-none" aria-hidden>{theme.patternEmoji}</span>
       )}
@@ -201,7 +228,7 @@ function SummaryHero({
             .filter(Boolean)
             .flatMap((x, i) => (i > 0 ? [" · ", x] : [x]))}
         </p>
-        {url && photo && <PhotoCredit authors={photo.authors} className="mt-1 text-[10px] opacity-80" />}
+        {url && source.kind === "google" && googlePhoto && <PhotoCredit authors={googlePhoto.authors} className="mt-1 text-[10px] opacity-80" />}
       </div>
     </section>
   );
