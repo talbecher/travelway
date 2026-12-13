@@ -4,7 +4,7 @@ import { ChevronLeft, ClipboardCheck, Copy, Download, Image as ImageIcon, Loader
 import { toast } from "sonner";
 import { useTripSummaryData } from "@/hooks/use-trip-summary";
 import { getDestinationTheme, type DestinationTheme } from "@/lib/destination-theme";
-import { buildReviewDays, heroCandidates, reviewCount } from "@/lib/trip-visits";
+import { buildReviewDays, heroCandidates, requiredReviewCount } from "@/lib/trip-visits";
 import { HeroGallery, PhotoCredit, useHeroPhoto, useMediaCache, type HeroPhoto } from "@/components/summary/HeroPicker";
 import { useCoverActions, useCoverUrl } from "@/hooks/use-trip-cover";
 import { pickHeroSource, type HeroSource } from "@/lib/trip-cover";
@@ -65,7 +65,7 @@ function SummaryPage() {
 
   const toReview = useMemo(() => {
     if (!summary) return 0;
-    return reviewCount(buildReviewDays({ visits: summary.visits, days: summary.countedDays, pointsByDayId, recs }));
+    return requiredReviewCount(buildReviewDays({ visits: summary.visits, days: summary.countedDays, pointsByDayId, recs }));
   }, [summary, pointsByDayId, recs]);
 
   if (loading) return <SummarySkeleton />;

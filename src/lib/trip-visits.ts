@@ -307,6 +307,25 @@ export function rankVisits<T extends Pick<TripVisit, "rating" | "date" | "order"
 /** A saved recommendation suggested on a day because it is near that day's stops. */
 export const NEARBY_WISHLIST_KM = 0.5;
 
+/**
+ * A cash withdrawal (ATM): there is no expense category for it, so it is read from the place name
+ * and the note. Latin words are whole words ("ATM", "cash", "withdraw", "withdrawal"); Hebrew
+ * stems ("משיכ…", "כספומט", "מזומן"). Food and attraction expenses are never one (a place named
+ * "Cash Bar" is a place).
+ */
+const CASH_WORD = /\b(?:atm|cash|withdraw(?:al|als|n)?|withdrew)\b/i;
+const CASH_STEM = /משיכ|כספומט|מזומן/;
+export function isCashWithdrawal(x: Pick<VisitExpenseRow, "category" | "location_name" | "description">): boolean {
+  if (x.category === "food" || x.category === "attraction") return false;
+  const text = `${x.location_name ?? ""} ${x.description ?? ""}`;
+  return CASH_WORD.test(text) || CASH_STEM.test(text);
+}
+
+/** A place that is only cash-withdrawal expenses: no recommendation, no stop. Not a place to review. */
+function isCashOnly(v: Pick<TripVisit, "rec" | "stops" | "expenses">): boolean {
+  return !v.rec && v.stops.length === 0 && v.expenses.length > 0 && v.expenses.every(isCashWithdrawal);
+}
+
 export type ReviewDay = {
   dayId: string;
   date: string;
@@ -349,7 +368,7 @@ export function buildReviewDays(args: {
   return args.days.map((d) => ({
     dayId: d.id,
     date: d.date,
-    pending: args.visits.filter((v) => !v.visited && v.date === d.date),
+    pending: args.visits.filter((v) => !v.visited && v.date === d.date && !isCashOnly(v)),
     nearby: args.recs
       .filter((r) => best.get(r.id)?.dayId === d.id)
       .map((rec) => ({ rec, km: best.get(rec.id)!.km }))
@@ -357,7 +376,12 @@ export function buildReviewDays(args: {
   }));
 }
 
-/** Items to check on the review screen. */
+/** Items that must be checked (certain + likely): the pending places, without the optional nearby ones. */
+export function requiredReviewCount(days: readonly ReviewDay[]): number {
+  return days.reduce((n, d) => n + d.pending.length, 0);
+}
+
+/** Items to check on the review screen, the optional nearby ones included. */
 export function reviewCount(days: readonly ReviewDay[]): number {
   return days.reduce((n, d) => n + d.pending.length + d.nearby.length, 0);
 }
