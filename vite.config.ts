@@ -51,10 +51,18 @@ export default defineConfig({
               },
             },
             {
-              urlPattern: ({ request }) => request.destination === "image",
+              // Own images only: same origin and Supabase Storage objects, plus Carto map tiles
+              // (kept as before). Google Places media and every other third-party image is never
+              // kept by the service worker.
+              urlPattern: ({ request, sameOrigin, url }) =>
+                request.destination === "image" &&
+                (sameOrigin ||
+                  (url.hostname.endsWith(".supabase.co") && url.pathname.startsWith("/storage/v1/object/")) ||
+                  url.hostname === "basemaps.cartocdn.com" ||
+                  url.hostname.endsWith(".basemaps.cartocdn.com")),
               handler: "StaleWhileRevalidate",
               options: {
-                cacheName: "tw-images",
+                cacheName: "tw-images-v2",
                 expiration: { maxEntries: 300, maxAgeSeconds: 60 * 60 * 24 * 30 },
                 cacheableResponse: { statuses: [0, 200] },
               },

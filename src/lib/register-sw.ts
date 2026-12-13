@@ -33,8 +33,18 @@ async function unregisterAppSw() {
   );
 }
 
+/** The old runtime image cache also held Google Places photos for 30 days; drop it everywhere. */
+function deleteLegacyImageCache() {
+  if (typeof caches === "undefined") return;
+  void caches.delete("tw-images").catch(() => {
+    /* best-effort */
+  });
+}
+
 export function registerServiceWorker() {
-  if (typeof window === "undefined" || !("serviceWorker" in navigator)) return;
+  if (typeof window === "undefined") return;
+  deleteLegacyImageCache();
+  if (!("serviceWorker" in navigator)) return;
   if (isBlockedContext()) {
     void unregisterAppSw();
     return;
