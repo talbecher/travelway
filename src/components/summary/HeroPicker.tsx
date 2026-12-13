@@ -28,7 +28,7 @@ function useMediaFetcher(cache: MediaCache) {
     const key = `${tripId}:${recId}`;
     const hit = cache.get(key);
     if (hit) return hit;
-    const p = fetchMedia({ data: { tripId, id: recId } })
+    const p = fetchMedia({ data: { tripId, id: recId, photoOnly: true } })
       .then((r) => ({ photo: r.photo ?? null, authors: r.authors ?? [] }))
       .catch(() => {
         cache.delete(key); // a failure may be retried on the next opening

@@ -79,9 +79,16 @@ export const applyRecommendationIdentities = createServerFn({ method: 'POST' })
     return { results };
   });
 
+// photoOnly (the summary's HeroPicker): only the photo is shown, so only `photos` is requested
+// (Place Details Essentials); rating and opening hours (Enterprise) are not.
+const mediaInput = scope.extend({ photoOnly: z.boolean().optional() });
+const PHOTO_MASK = "photos";
+const RATING_MASK = "rating,userRatingCount,currentOpeningHours.openNow";
+const FULL_MASK = "photos,rating,userRatingCount,currentOpeningHours.openNow";
+
 export const recommendationBusinessMedia = createServerFn({ method: 'POST' })
   .middleware([requireSupabaseAuth])
-  .inputValidator(input => scope.parse(input))
+  .inputValidator(input => mediaInput.parse(input))
   .handler(async ({ data, context }) => {
     setResponseHeader('Cache-Control', 'private, no-store');
     const { data: row } = await context.supabase.from('recommendations').select('provider_place_id,photo_url').eq('id', data.id).eq('trip_id', data.tripId).maybeSingle();
@@ -91,7 +98,11 @@ export const recommendationBusinessMedia = createServerFn({ method: 'POST' })
     const credentials = { key, gatewayKey: process.env['GOOGLE_MAPS_API_KEY'] ? process.env['LOVABLE_API_KEY'] : undefined };
     try {
       const ownPhoto = row.photo_url && !isGooglePhoto(row.photo_url);
-      const place = await placesRequest(credentials, `places/${encodeURIComponent(row.provider_place_id)}`, ownPhoto ? 'rating,userRatingCount,currentOpeningHours.openNow' : 'photos,rating,userRatingCount,currentOpeningHours.openNow');
+      if (data.photoOnly && ownPhoto) {
+        return { photo: null, rating: null, count: null, openNow: null, authors: [], error: null };
+      }
+      const mask = data.photoOnly ? PHOTO_MASK : ownPhoto ? RATING_MASK : FULL_MASK;
+      const place = await placesRequest(credentials, `places/${encodeURIComponent(row.provider_place_id)}`, mask);
       const first = place.photos?.[0];
       let photo: string | null = null;
       if (first?.name && new RegExp(`^places/${row.provider_place_id}/photos/[A-Za-z0-9_-]+$`).test(first.name)) {
