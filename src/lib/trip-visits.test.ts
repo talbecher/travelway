@@ -1,6 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { buildReviewDays, mergeTripVisits, rankVisits, reviewCount } from "./trip-visits";
+import { buildReviewDays, classifyReviewLevel, mergeTripVisits, rankVisits, reviewCount, splitReviewLevels } from "./trip-visits";
 import { buildTripSummary } from "./trip-summary";
 
 const DAYS = [
@@ -263,5 +263,79 @@ describe("same-name fallback (no second recommendation)", () => {
     const recs = [rec("Ueno", { name: "Ueno Park" })];
     const stopsByDayId = { d1: [stop("s", "d1", { title: "Ueno Zoo" })] };
     expect(merge({ recs, stopsByDayId }).map((v) => v.key)).toEqual(["stop:s"]);
+  });
+});
+
+describe("review levels (certain / likely / far)", () => {
+  const COUNTED = new Set(DAYS.map((d) => d.date));
+  const levels = (over = {}, points = {}) => {
+    const recs = over.recs ?? [];
+    const visits = merge(over);
+    const days = buildReviewDays({ visits, days: DAYS, pointsByDayId: points, recs });
+    return splitReviewLevels(days, COUNTED);
+  };
+  const names = (list) => list.map((v) => v.name);
+
+  test("certain: rating, review or a linked expense; likely: a plain stop; far: saved near the route", () => {
+    const recs = [
+      rec("Rated", { rating: 5 }),
+      rec("Reviewed", { review: "  טעים  " }),
+      rec("Paid"),
+      rec("Plain"),
+      rec("Blank", { review: "   " }),
+      rec("Near", { latitude: 35.0, longitude: 135.0 }),
+    ];
+    const stopsByDayId = {
+      d1: ["Rated", "Reviewed", "Paid", "Plain", "Blank"].map((id, i) => stop(`s${i}`, "d1", { linked_recommendation_id: id, display_order: i })),
+      d2: [stop("Unknown spot", "d2")],
+    };
+    const expenses = [exp("e1", { linked_recommendation_id: "Paid" })];
+    const [d1, d2] = levels({ recs, stopsByDayId, expenses }, { d2: [{ lat: 35.0005, lng: 135.0 }] });
+    expect(names(d1.certain)).toEqual(["Rated", "Reviewed", "Paid"]);
+    expect(names(d1.likely)).toEqual(["Plain", "Blank"]);
+    expect(d1.far).toEqual([]);
+    expect(names(d2.likely)).toEqual(["Unknown spot"]);
+    expect(d2.far.map((n) => n.rec.name)).toEqual(["Near"]);
+  });
+
+  test("an expense that only names the place (no link) does not make it certain", () => {
+    const stopsByDayId = { d1: [stop("Ramen Bar", "d1", { entry_type: "food" })] };
+    const expenses = [exp("e1", { location_name: "Ramen Bar" })];
+    const [d1] = levels({ stopsByDayId, expenses });
+    expect(names(d1.certain)).toEqual([]);
+    expect(names(d1.likely)).toEqual(["Ramen Bar"]);
+  });
+
+  test("a future (not counted) day: nothing is certain or likely", () => {
+    const recs = [rec("Rated", { rating: 5 })];
+    const stopsByDayId = { d3: [stop("s1", "d3", { linked_recommendation_id: "Rated" })] };
+    expect(levels({ recs, stopsByDayId }).every((d) => d.certain.length + d.likely.length === 0)).toBe(true);
+    const item = { rec: recs[0], visited: false, stops: [stop("s1", "d3")], expenses: [], date: "2026-11-09" };
+    expect(classifyReviewLevel(item, COUNTED)).toBeNull();
+    expect(classifyReviewLevel({ ...item, date: null }, COUNTED)).toBeNull();
+    expect(classifyReviewLevel({ ...item, date: "2026-11-02" }, COUNTED)).toBe("certain");
+  });
+
+  test("a skipped recommendation has no level, and is not offered as far", () => {
+    const recs = [rec("Skip", { status: "skipped", rating: 5, latitude: 35.0, longitude: 135.0 })];
+    const stopsByDayId = { d1: [stop("s1", "d1", { linked_recommendation_id: "Skip" })] };
+    const out = levels({ recs, stopsByDayId }, { d1: [{ lat: 35.0005, lng: 135.0 }] });
+    expect(out.every((d) => d.certain.length + d.likely.length + d.far.length === 0)).toBe(true);
+    expect(classifyReviewLevel({ rec: recs[0], visited: false, stops: [stop("s1", "d1")], expenses: [], date: "2026-11-01" }, COUNTED)).toBeNull();
+  });
+
+  test('"לא נספר" on this device: the stop and its expense leave every level', () => {
+    const stopsByDayId = { d1: [stop("Hidden", "d1"), stop("Shown", "d1", { display_order: 1 })] };
+    const expenses = [exp("e1", { location_name: "Hidden" })];
+    const excluded = { stops: new Set(["Hidden"]), expenses: new Set(["e1"]) };
+    const [d1] = levels({ stopsByDayId, expenses, excluded });
+    expect(names(d1.likely)).toEqual(["Shown"]);
+    expect(d1.certain).toEqual([]);
+  });
+
+  test("an already visited place has no level", () => {
+    const recs = [rec("Done", { status: "visited", rating: 5, visited_at: "2026-11-01T09:00:00Z" })];
+    const stopsByDayId = { d1: [stop("s1", "d1", { linked_recommendation_id: "Done" })] };
+    expect(levels({ recs, stopsByDayId }).every((d) => d.certain.length + d.likely.length + d.far.length === 0)).toBe(true);
   });
 });
