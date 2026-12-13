@@ -113,6 +113,22 @@ describe("phase and days", () => {
   });
 });
 
+describe("counted days and place type", () => {
+  test("countedDays mark flight days; visited places carry the recommendation type", () => {
+    const s = buildTripSummary(base({ recs: [rec("Ichiran", { type: "food" }), rec("Senso-ji")] }));
+    expect(s.countedDays.map((d) => [d.date, d.flight])).toEqual([
+      ["2026-11-01", true],
+      ["2026-11-02", false],
+      ["2026-11-03", false],
+      ["2026-11-04", false],
+      ["2026-11-05", true],
+    ]);
+    expect(s.countedDays[0].city).toBeNull();
+    const type = Object.fromEntries(s.visited.map((v) => [v.name, v.type]));
+    expect(type).toEqual({ Ichiran: "food", "Senso-ji": null });
+  });
+});
+
 describe("cities", () => {
   test("flight days are never cities; unique in order; transit day counts under its destination", () => {
     const s = buildTripSummary(base());

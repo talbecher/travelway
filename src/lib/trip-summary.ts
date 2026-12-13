@@ -85,6 +85,8 @@ export type VisitedPlace = {
   city: string | null;
   point: LatLng | null;
   sources: VisitSource[];
+  /** Recommendation type, else the first stop's entry type (e.g. "food"); null when unknown. */
+  type: string | null;
 };
 
 export type CitySummary = {
@@ -133,8 +135,8 @@ export type TripSummary = {
   money: MoneySummary;
   /** The merged places behind `visited` (for "סגירת טיול"). */
   visits: TripVisit[];
-  /** Counted days with their id and budget city (null on flight / unknown days). */
-  countedDays: Array<{ id: string; date: string; city: string | null }>;
+  /** Counted days with their id and budget city (null on flight / unknown days); `flight`: a flight entry that day. */
+  countedDays: Array<{ id: string; date: string; city: string | null; flight: boolean }>;
 };
 
 // ---------------------------------------------------------------- helpers
@@ -449,7 +451,7 @@ export function buildTripSummary(args: {
   const knownCity = new Map([...cityDays.keys()].map((c) => [normName(c), c] as const));
   const countedDays = counted.flatMap((d) => {
     const id = dayIdByDate.get(d.date);
-    return id ? [{ id, date: d.date, city: cityOfDate.get(d.date) ?? null }] : [];
+    return id ? [{ id, date: d.date, city: cityOfDate.get(d.date) ?? null, flight: d.isFlight }] : [];
   });
   const visits = mergeTripVisits({
     recs: args.recs,
@@ -470,6 +472,7 @@ export function buildTripSummary(args: {
     city: (v.date ? cityOfDate.get(v.date) : undefined) ?? knownCity.get(normName(v.rec?.city)) ?? (v.rec?.city?.trim() || null),
     point: v.point,
     sources: v.sources,
+    type: v.rec?.type ?? v.stops[0]?.entry_type ?? null,
   }));
 
   const byBudgetCity = new Map(cityBreakdown(counted).map((c) => [c.city, c] as const));
