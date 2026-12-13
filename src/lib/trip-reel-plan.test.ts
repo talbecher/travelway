@@ -158,7 +158,19 @@ describe("buildReelPlan · 5 הכי טובים", () => {
       expect(x.to - x.from).toBeLessThanOrEqual(3);
     }
     expect(p.slots.at(-1).text).toBe("איזה הייתם בוחרים?");
-    expect(p.hooks[1]).toBe("הכי טוב שאכלנו ביפן? חכו לסוף");
+    // #1 (Shibuya Sky) is not food, even though #2 is: the "ate" hook is not offered.
+    expect(p.hooks[1]).toBe("המקום הכי טוב ביפן? חכו לסוף");
+  });
+
+  test("hook: 'the best we ate' only when the #1 place is food", () => {
+    const s = summary();
+    const food = s.best.find((b) => b.type === "food");
+    s.best = [food, ...s.best.filter((b) => b !== food)];
+    expect(s.best[0].type).toBe("food");
+    expect(buildReelPlan(s, "best").hooks[1]).toBe("הכי טוב שאכלנו ביפן? חכו לסוף");
+    const t = summary();
+    expect(t.best[0].type).not.toBe("food");
+    expect(buildReelPlan(t, "best").hooks[1]).toBe("המקום הכי טוב ביפן? חכו לסוף");
   });
 
   test("three best: 3 → 1, the hook counts them", () => {

@@ -178,10 +178,11 @@ function hooksFor(s: TripSummary, format: ReelFormat, best: VisitedPlace[], tota
   if (format === "daily") {
     list = [pov, `${days} ב-${Math.floor(total)} שניות`, `שנייה מכל יום ${where}`];
   } else if (format === "best") {
-    const food = best.some((b) => b.type === "food");
+    // Only the #1 place decides: "the best we ate" must really be food.
+    const food = best[0]?.type === "food";
     list = [
       `${best.length} המקומות הכי טובים ${where}`,
-      food ? `הכי טוב שאכלנו ${where}? חכו לסוף` : `הכי טוב ${where}? חכו לסוף`,
+      food ? `הכי טוב שאכלנו ${where}? חכו לסוף` : `המקום הכי טוב ${where}? חכו לסוף`,
       pov,
     ];
   } else {
