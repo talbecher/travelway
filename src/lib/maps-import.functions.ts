@@ -1,4 +1,5 @@
 import { createServerFn } from "@tanstack/react-start";
+import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { XMLParser } from "fast-xml-parser";
 
 export type ImportedPlace = {
@@ -50,6 +51,7 @@ function toArray<T>(v: T | T[] | undefined | null): T[] {
 }
 
 export const fetchMyMapKml = createServerFn({ method: "POST" })
+  .middleware([requireSupabaseAuth])
   .inputValidator((input: { url: string }) => {
     if (!input || typeof input.url !== "string") throw new Error("url required");
     return { url: input.url.slice(0, 2048) };

@@ -12,13 +12,6 @@ export type PlaceResult = {
   photoName: string | null;
   google_maps_url: string;
   city: string | null;
-  rating: number | null;
-  userRatingCount: number | null;
-};
-
-export type SearchPlacesResponse = {
-  results: PlaceResult[];
-  error?: string;
 };
 
 type AddressComponent = {
@@ -38,86 +31,6 @@ function extractCity(components?: AddressComponent[]): string | null {
     null
   );
 }
-
-export const searchPlaces = createServerFn({ method: "POST" })
-  .middleware([requireSupabaseAuth])
-  .inputValidator((input: { query: string }) => {
-    if (!input || typeof input.query !== "string") throw new Error("query required");
-    return { query: input.query.slice(0, 200).trim() };
-  })
-  .handler(async ({ data }): Promise<SearchPlacesResponse> => {
-    const query = data.query;
-    if (!query || query.length < 2) return { results: [] };
-
-    const apiKey = process.env.GOOGLE_PLACES_KEY;
-    if (!apiKey) {
-      console.error("[searchPlaces] GOOGLE_PLACES_KEY missing");
-      return { results: [], error: "missing_api_key" };
-    }
-
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 8000);
-    try {
-      const res = await fetch("https://places.googleapis.com/v1/places:searchText", {
-        method: "POST",
-        signal: controller.signal,
-        headers: {
-          "Content-Type": "application/json",
-          "X-Goog-Api-Key": apiKey,
-          "X-Goog-FieldMask":
-            "places.id,places.displayName,places.formattedAddress,places.location,places.primaryTypeDisplayName,places.photos,places.addressComponents,places.rating,places.userRatingCount",
-        },
-        body: JSON.stringify({ textQuery: query, languageCode: "he", pageSize: 5 }),
-      });
-      clearTimeout(timeout);
-
-      if (!res.ok) {
-        const body = await res.text().catch(() => "");
-        console.error("[searchPlaces] http", res.status, body.slice(0, 500));
-        return { results: [], error: "upstream_error" };
-      }
-
-      const json = (await res.json()) as {
-        places?: Array<{
-          id: string;
-          displayName?: { text?: string };
-          formattedAddress?: string;
-          location?: { latitude: number; longitude: number };
-          primaryTypeDisplayName?: { text?: string };
-          photos?: Array<{ name: string }>;
-          addressComponents?: AddressComponent[];
-          rating?: number;
-          userRatingCount?: number;
-        }>;
-      };
-
-      const results: PlaceResult[] = (json.places ?? [])
-        .filter((p) => p.location && p.displayName?.text)
-        .map((p) => {
-          const lat = p.location?.latitude ?? 0;
-          const lng = p.location?.longitude ?? 0;
-          return {
-            id: p.id,
-            name: p.displayName?.text ?? "",
-            address: p.formattedAddress ?? "",
-            latitude: lat,
-            longitude: lng,
-            primaryType: p.primaryTypeDisplayName?.text ?? null,
-            photoName: p.photos?.[0]?.name ?? null,
-            google_maps_url: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
-            city: extractCity(p.addressComponents),
-            rating: typeof p.rating === "number" ? p.rating : null,
-            userRatingCount: typeof p.userRatingCount === "number" ? p.userRatingCount : null,
-          };
-        });
-
-      return { results };
-    } catch (e) {
-      clearTimeout(timeout);
-      console.error("[searchPlaces] error", e);
-      return { results: [], error: "network_error" };
-    }
-  });
 
 export type PlaceSuggestion = { placeId: string; main: string; secondary: string };
 
@@ -209,11 +122,12 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
         signal: controller.signal,
         headers: {
           "X-Goog-Api-Key": apiKey,
-          // "expense" profile: no photos/rating fields (cheaper SKU, no Photo Media follow-up).
+          // No rating fields (Enterprise SKU, never shown). "expense" profile: no photos either
+          // (no Photo Media follow-up).
           "X-Goog-FieldMask":
             data.profile === "expense"
               ? "id,displayName,formattedAddress,location,primaryTypeDisplayName,addressComponents"
-              : "id,displayName,formattedAddress,location,primaryTypeDisplayName,photos,addressComponents,rating,userRatingCount",
+              : "id,displayName,formattedAddress,location,primaryTypeDisplayName,photos,addressComponents",
         },
       });
       clearTimeout(timeout);
@@ -229,8 +143,6 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
         primaryTypeDisplayName?: { text?: string };
         photos?: Array<{ name: string }>;
         addressComponents?: AddressComponent[];
-        rating?: number;
-        userRatingCount?: number;
       };
       if (!p.location || !p.displayName?.text) return { place: null, error: "incomplete" };
       const lat = p.location.latitude;
@@ -246,8 +158,6 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
           photoName: p.photos?.[0]?.name ?? null,
           google_maps_url: `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
           city: extractCity(p.addressComponents),
-          rating: typeof p.rating === "number" ? p.rating : null,
-          userRatingCount: typeof p.userRatingCount === "number" ? p.userRatingCount : null,
         },
       };
     } catch (e) {
@@ -265,13 +175,16 @@ export const searchNearbyPlaces = createServerFn({ method: "POST" })
     fetchNearbyPlaces(process.env.GOOGLE_PLACES_KEY, data),
   );
 
+/** Server-side ceiling for any client-requested photo width. */
+const MAX_PHOTO_WIDTH_PX = 800;
+
 export const getPlacePhotoUrl = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { photoName: string; maxWidthPx?: number }) => {
     if (!input || typeof input.photoName !== "string" || !/^places\/[A-Za-z0-9_-]{5,300}\/photos\/[A-Za-z0-9_-]+$/.test(input.photoName)) throw new Error("invalid photoName");
     return {
       photoName: input.photoName.slice(0, 512),
-      maxWidthPx: Math.min(Math.max(input.maxWidthPx ?? 400, 40), 1600),
+      maxWidthPx: Math.min(Math.max(input.maxWidthPx ?? 400, 40), MAX_PHOTO_WIDTH_PX),
     };
   })
   .handler(async ({ data }): Promise<{ url: string | null }> => {

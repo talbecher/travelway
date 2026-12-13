@@ -16,8 +16,9 @@ export type SelectedPlace = {
   google_maps_url: string;
   photo_url: string | null;
   city: string | null;
-  rating: number | null;
-  userRatingCount: number | null;
+  /** Not filled from Google details (no rating fields are requested); kept for callers that build one. */
+  rating?: number | null;
+  userRatingCount?: number | null;
   primaryType?: string | null;
   /** Google place id (provider_place_id). */
   placeId?: string;
@@ -193,8 +194,6 @@ export function PlacesSearch({
         google_maps_url: p.google_maps_url,
         photo_url,
         city: p.city,
-        rating: p.rating,
-        userRatingCount: p.userRatingCount,
         primaryType: p.primaryType,
         placeId: p.id,
       });
