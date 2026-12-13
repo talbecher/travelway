@@ -1,6 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { buildReviewDays, classifyReviewLevel, mergeTripVisits, rankVisits, reviewCount, splitReviewLevels } from "./trip-visits";
+import { buildReviewDays, classifyReviewLevel, isCashWithdrawal, mergeTripVisits, rankVisits, requiredReviewCount, reviewCount, splitReviewLevels } from "./trip-visits";
 import { buildTripSummary } from "./trip-summary";
 
 const DAYS = [
@@ -337,5 +337,57 @@ describe("review levels (certain / likely / far)", () => {
     const recs = [rec("Done", { status: "visited", rating: 5, visited_at: "2026-11-01T09:00:00Z" })];
     const stopsByDayId = { d1: [stop("s1", "d1", { linked_recommendation_id: "Done" })] };
     expect(levels({ recs, stopsByDayId }).every((d) => d.certain.length + d.likely.length + d.far.length === 0)).toBe(true);
+  });
+});
+
+describe("review count: required items only", () => {
+  test("the count is certain + likely; the optional nearby places are not in it", () => {
+    const recs = [rec("Rated", { rating: 5 }), rec("Near", { latitude: 35.0, longitude: 135.0 }), rec("Near2", { latitude: 35.0002, longitude: 135.0 })];
+    const stopsByDayId = { d1: [stop("s1", "d1", { linked_recommendation_id: "Rated" }), stop("Plain", "d1", { display_order: 1 })] };
+    const days = buildReviewDays({ visits: merge({ recs, stopsByDayId }), days: DAYS, pointsByDayId: { d1: [{ lat: 35.0005, lng: 135.0 }] }, recs });
+    expect(requiredReviewCount(days)).toBe(2);
+    expect(reviewCount(days)).toBe(4);
+    const lv = splitReviewLevels(days, new Set(DAYS.map((d) => d.date)));
+    expect(requiredReviewCount(days)).toBe(lv.reduce((n, l) => n + l.certain.length + l.likely.length, 0));
+  });
+});
+
+describe("cash withdrawals are not places to review", () => {
+  const cash = (id, over = {}) => exp(id, { category: "other", ...over });
+  const required = (over = {}) =>
+    requiredReviewCount(buildReviewDays({ visits: merge(over), days: DAYS, pointsByDayId: {}, recs: over.recs ?? [] }));
+
+  test("heuristic: ATM / cash / withdraw (whole words) and Hebrew stems; food and attraction never", () => {
+    const yes = [
+      { location_name: "7-Eleven ATM" }, { location_name: "Cash" }, { description: "cash withdrawal" }, { description: "Withdraw at airport" },
+      { location_name: "משיכת מזומן" }, { description: "משיכה מכספומט" }, { description: "כספומט" },
+    ];
+    for (const o of yes) expect(isCashWithdrawal({ category: "other", location_name: null, description: null, ...o })).toBe(true);
+    for (const o of [{ location_name: "Matcha Cafe" }, { location_name: "Cashew Garden" }, { description: "ticket" }, { location_name: null }]) {
+      expect(isCashWithdrawal({ category: "other", location_name: null, description: null, ...o })).toBe(false);
+    }
+    expect(isCashWithdrawal({ category: "food", location_name: "Cash Bar", description: null })).toBe(false);
+    expect(isCashWithdrawal({ category: "attraction", location_name: "ATM Museum", description: null })).toBe(false);
+  });
+
+  test("an expense-only ATM place (no recommendation, no stop) is not pending and not counted", () => {
+    const expenses = [cash("e1", { location_name: "Seven Bank ATM" }), cash("e2", { location_name: "Pocket money", description: "משיכה" }), exp("e3", { location_name: "Ichiran Ramen" })];
+    expect(required({ expenses })).toBe(1);
+    const levels = splitReviewLevels(buildReviewDays({ visits: merge({ expenses }), days: DAYS, pointsByDayId: {}, recs: [] }), new Set(DAYS.map((d) => d.date)));
+    expect(levels[0].likely.map((v) => v.name)).toEqual(["Ichiran Ramen"]);
+  });
+
+  test("an ATM expense that is linked to a recommendation, or sits at a stop, stays", () => {
+    const recs = [rec("Cash Corner")];
+    const linked = [cash("e1", { location_name: "ATM", linked_recommendation_id: "Cash Corner" })];
+    expect(required({ recs, expenses: linked })).toBe(1);
+    const stopsByDayId = { d1: [stop("Seven ATM Shop", "d1")] };
+    expect(required({ stopsByDayId, expenses: [cash("e2", { location_name: "Seven ATM Shop" })] })).toBe(1);
+  });
+
+  test("the review list still lists the day's other places", () => {
+    const expenses = [cash("e1", { location_name: "ATM" })];
+    const stopsByDayId = { d1: [stop("Temple", "d1")] };
+    expect(required({ stopsByDayId, expenses })).toBe(1);
   });
 });
