@@ -1,7 +1,7 @@
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useMemo, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import { ArrowRight, Check, CheckCheck, Loader2, Star, X } from "lucide-react";
+import { ArrowRight, Check, CheckCheck, ChevronDown, Loader2, Star, X } from "lucide-react";
 import { toast } from "sonner";
 import { supabase } from "@/integrations/supabase/client";
 import { useTripSummaryData } from "@/hooks/use-trip-summary";
@@ -17,7 +17,7 @@ import {
   restoreRecommendationStatus,
   setStopLinkedRecommendation,
 } from "@/lib/recommendations";
-import { buildReviewDays, reviewCount, type TripVisit, type VisitSource } from "@/lib/trip-visits";
+import { buildReviewDays, reviewCount, splitReviewLevels, type TripVisit, type VisitSource } from "@/lib/trip-visits";
 import { closeSteps, nearbyItem, runAll, type CloseItem, type TripCloseApi } from "@/lib/trip-close";
 
 export const Route = createFileRoute("/summary_/review")({
@@ -58,6 +58,8 @@ function ReviewPage() {
   const api = useCloseApi(tripId);
   const [busy, setBusy] = useState<string | null>(null);
   const [rating, setRating] = useState<Rating | null>(null);
+  // Days whose "saved near the route" list is open (closed by default).
+  const [openFar, setOpenFar] = useState<ReadonlySet<string>>(new Set());
 
   const days = useMemo(
     () => (summary ? buildReviewDays({ visits: summary.visits, days: summary.countedDays, pointsByDayId, recs }) : []),
@@ -65,6 +67,11 @@ function ReviewPage() {
   );
   const cityOf = useMemo(() => new Map((summary?.countedDays ?? []).map((d) => [d.date, d.city] as const)), [summary]);
   const total = reviewCount(days);
+  const levels = useMemo(() => splitReviewLevels(days, new Set((summary?.countedDays ?? []).map((d) => d.date))), [days, summary]);
+  const levelOf = useMemo(() => new Map(levels.map((l) => [l.dayId, l] as const)), [levels]);
+  const certainAll = useMemo(() => levels.flatMap((l) => l.certain), [levels]);
+  const likelyAll = useMemo(() => levels.flatMap((l) => l.likely), [levels]);
+  const farTotal = levels.reduce((n, l) => n + l.far.length, 0);
 
   const refresh = () => {
     for (const key of ["recs", "linked-recs", "day-entries", "day-entries-summary", "expenses"]) qc.invalidateQueries({ queryKey: [key] });
@@ -119,8 +126,9 @@ function ReviewPage() {
     if (rec) setRating({ recId: rec.id, recName: rec.name, rating: rec.rating ?? undefined, review: rec.review ?? undefined });
   };
 
-  const markDay = (dayId: string, items: readonly TripVisit[]) =>
-    guarded(`d:${dayId}`, async () => {
+  /** ✓ for several places in order (a day, the certain ones, the likely ones): one undo, stops at the first failure. */
+  const markItems = (key: string, items: readonly TripVisit[]) =>
+    guarded(key, async () => {
       const list = items.flatMap((it) => {
         const s = closeSteps(it, { city: (it.date && cityOf.get(it.date)) || it.rec?.city || null }, api);
         return s ? [s] : [];
@@ -132,6 +140,8 @@ function ReviewPage() {
       }
       if (res.error) throw res.error;
     });
+
+  const markDay = (dayId: string, items: readonly TripVisit[]) => markItems(`d:${dayId}`, items);
 
   if (loading) {
     return (
@@ -164,10 +174,44 @@ function ReviewPage() {
         <div className="min-w-0">
           <h1 className="text-[20px] font-bold leading-tight">סגירת טיול</h1>
           <p className="text-[12px] text-muted-foreground" data-testid="review-count">
-            {total > 0 ? `${total} פריטים לבדיקה · ✓ ביקרנו · ✗ לא היינו · ⭐ דירוג` : "אין פריטים לבדיקה"}
+            {total > 0
+              ? `${total - farTotal} פריטים לבדיקה${farTotal > 0 ? ` · ${farTotal} שמורים לא חובה` : ""} · ✓ ביקרנו · ✗ לא היינו · ⭐ דירוג`
+              : "אין פריטים לבדיקה"}
           </p>
         </div>
       </header>
+
+      {certainAll.length > 0 && (
+        <section className="flex items-center gap-2 rounded-2xl bg-card p-3 shadow-sm" data-testid="review-certain">
+          <p className="min-w-0 flex-1 text-[14px] font-medium">{certainAll.length} מקומות מאושרים</p>
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => void markItems("c:all", certainAll)}
+            data-testid="review-certain-all"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full bg-emerald-600 px-4 text-[13px] font-medium text-white disabled:opacity-50 dark:bg-emerald-500"
+          >
+            {busy === "c:all" ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <Check size={16} aria-hidden />}
+            אשר ✓
+          </button>
+        </section>
+      )}
+
+      {likelyAll.length > 0 && (
+        <section className="flex items-center gap-2 rounded-2xl bg-card p-3 shadow-sm" data-testid="review-likely">
+          <p className="min-w-0 flex-1 text-[14px] font-medium">{likelyAll.length} מקומות מהמסלול שעבר</p>
+          <button
+            type="button"
+            disabled={!!busy}
+            onClick={() => void markItems("t:all", likelyAll)}
+            data-testid="review-likely-all"
+            className="inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full border border-border px-3 text-[13px] font-medium disabled:opacity-50"
+          >
+            {busy === "t:all" ? <Loader2 size={15} className="animate-spin" aria-hidden /> : <CheckCheck size={16} aria-hidden />}
+            סמן את כל הטיול ✓
+          </button>
+        </section>
+      )}
 
       {shown.length === 0 ? (
         <section className="rounded-2xl bg-card p-5 text-center shadow-sm" data-testid="review-empty">
@@ -178,6 +222,9 @@ function ReviewPage() {
       ) : (
         shown.map((d) => {
           const city = cityOf.get(d.date);
+          const lv = levelOf.get(d.dayId);
+          const certainKeys = new Set((lv?.certain ?? []).map((v) => v.key));
+          const farOpen = openFar.has(d.dayId);
           return (
             <section key={d.dayId} className="rounded-2xl bg-card p-3 shadow-sm" aria-label={`יום ${shortDayLabel(d.date)}`} data-testid="review-day">
               <div className="flex items-center gap-2">
@@ -204,7 +251,7 @@ function ReviewPage() {
                     <ReviewRow
                       key={it.key}
                       name={it.name}
-                      detail={it.sources.map((s) => SOURCE_LABEL[s]).join(" · ")}
+                      detail={`${certainKeys.has(it.key) ? "מאושר · " : ""}${it.sources.map((s) => SOURCE_LABEL[s]).join(" · ")}`}
                       busy={busy}
                       itemKey={it.key}
                       onVisit={() => void visit(it)}
@@ -217,8 +264,25 @@ function ReviewPage() {
               )}
               {d.nearby.length > 0 && (
                 <>
-                  <p className="mt-3 text-[12px] font-medium text-muted-foreground">שמורים ליד המסלול של היום</p>
-                  <ul className="divide-y divide-border">
+                  <button
+                    type="button"
+                    aria-expanded={farOpen}
+                    onClick={() =>
+                      setOpenFar((cur) => {
+                        const next = new Set(cur);
+                        if (next.has(d.dayId)) next.delete(d.dayId);
+                        else next.add(d.dayId);
+                        return next;
+                      })
+                    }
+                    data-testid="review-far-toggle"
+                    className="mt-3 flex min-h-11 w-full items-center gap-2 text-start text-[12px] font-medium text-muted-foreground"
+                  >
+                    <span className="min-w-0 flex-1">שמורים ליד המסלול · לא חובה ({d.nearby.length})</span>
+                    <ChevronDown size={16} aria-hidden className={farOpen ? "rotate-180" : ""} />
+                  </button>
+                  {farOpen && (
+                  <ul className="divide-y divide-border" data-testid="review-far-list">
                     {d.nearby.map(({ rec, km }) => {
                       const it = nearbyItem(rec, d.date);
                       return (
@@ -236,6 +300,7 @@ function ReviewPage() {
                       );
                     })}
                   </ul>
+                  )}
                 </>
               )}
             </section>

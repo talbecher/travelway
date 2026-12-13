@@ -362,6 +362,57 @@ export function reviewCount(days: readonly ReviewDay[]): number {
   return days.reduce((n, d) => n + d.pending.length + d.nearby.length, 0);
 }
 
+// ---------------------------------------------------------------- review levels
+
+/** How sure we are that a place of the review list was visited. */
+export type ReviewLevel = "certain" | "likely" | "far";
+
+export type ReviewLevelItem = Pick<TripVisit, "rec" | "visited" | "stops" | "expenses" | "date">;
+
+/**
+ * Review level of one place of the "סגירת טיול" list. Pure.
+ *  - null: nothing to review (already visited, or not on a counted day: a future day is never
+ *    certain or likely).
+ *  - far: no stop or expense of the trip backs it (a saved place near a day's route only).
+ *  - certain: it is on a counted day and has an expense linked to it, or a rating / review on its
+ *    recommendation.
+ *  - likely: any other place on a counted day (the day's pending list).
+ * A recommendation that is skipped is never an item (the merge leaves it out), so it has no level.
+ */
+export function classifyReviewLevel(item: ReviewLevelItem, countedDates: ReadonlySet<string>): ReviewLevel | null {
+  if (item.visited || item.rec?.status === "skipped") return null;
+  if (!item.date || !countedDates.has(item.date)) return null;
+  if (item.stops.length === 0 && item.expenses.length === 0) return "far";
+  const rated = !!item.rec && (item.rec.rating != null || !!item.rec.review?.trim());
+  const paid = item.expenses.some((x) => !!x.linked_recommendation_id);
+  return rated || paid ? "certain" : "likely";
+}
+
+export type ReviewDayLevels = {
+  dayId: string;
+  date: string;
+  certain: TripVisit[];
+  likely: TripVisit[];
+  far: ReviewDay["nearby"];
+};
+
+/** The review days split by level (`certain` and `likely` are the day's pending places). */
+export function splitReviewLevels(days: readonly ReviewDay[], countedDates: ReadonlySet<string>): ReviewDayLevels[] {
+  return days.map((d) => {
+    const out: ReviewDayLevels = { dayId: d.dayId, date: d.date, certain: [], likely: [], far: [] };
+    for (const v of d.pending) {
+      const level = classifyReviewLevel(v, countedDates);
+      if (level === "certain") out.certain.push(v);
+      else if (level === "likely") out.likely.push(v);
+    }
+    for (const n of d.nearby) {
+      const item: ReviewLevelItem = { rec: n.rec, visited: false, stops: [], expenses: [], date: d.date };
+      if (classifyReviewLevel(item, countedDates) === "far") out.far.push(n);
+    }
+    return out;
+  });
+}
+
 // ---------------------------------------------------------------- hero photo candidates
 
 /** At most this many places in the "בחר תמונה" gallery (each one is a Places photo request). */
