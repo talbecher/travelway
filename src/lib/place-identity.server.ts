@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { resolveDayLocation } from './day-location';
 import { matchBusiness, type BusinessCandidate, type MatchResult } from './place-identity';
+import { QUOTA_EXCEEDED } from "./google-quota";
 
 export const identityInput = z.object({ tripId: z.string().uuid(), name: z.string().trim().min(1).max(200), latitude: z.number().nullable().optional(), longitude: z.number().nullable().optional(), google_maps_url: z.string().max(2048).nullable().optional() });
 export type PlacesCredentials = { key: string; gatewayKey?: string };
@@ -22,10 +23,20 @@ export async function placesRequest(credentials: PlacesCredentials, path: string
   }
   return response.json();
 }
-export async function searchBusiness(input: z.infer<typeof identityInput>, credentials: PlacesCredentials | null): Promise<MatchResult & { requests: number; error?: string }> {
+/** `reserve` runs right before the one Google request; false stops it with error "quota_exceeded". */
+export async function searchBusiness(input: z.infer<typeof identityInput>, credentials: PlacesCredentials | null, reserve?: () => Promise<boolean>): Promise<MatchResult & { requests: number; error?: string }> {
   const pin = resolveDayLocation(input);
   if (!pin) return { status: 'pin_only', candidates: [], proposed: null, requests: 0 };
   if (!credentials) return { status: 'api_failure', candidates: [], proposed: null, requests: 0, error: 'Google Places אינו מוגדר' };
+  if (reserve && !(await reserve())) {
+    return {
+      status: "api_failure",
+      candidates: [],
+      proposed: null,
+      requests: 0,
+      error: QUOTA_EXCEEDED,
+    };
+  }
   try {
     const json = await placesRequest(credentials, 'places:searchText', 'places.id,places.displayName,places.formattedAddress,places.location', {
       textQuery: input.name, pageSize: 5,

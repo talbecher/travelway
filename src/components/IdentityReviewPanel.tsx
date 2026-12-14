@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { supabase } from '@/integrations/supabase/client';
 import { toast } from 'sonner';
 import { reviewRecommendationIdentities, applyRecommendationIdentities } from '@/lib/place-identity.functions';
+import { isQuotaExceeded, QUOTA_MESSAGES } from "@/lib/google-quota";
 import { BATCH_SIZE, SCAN_CAP, emptyIdentityProgress, persistIdentityProgress, type IdentityProgress } from '@/lib/identity-progress';
 
 type Row = Awaited<ReturnType<typeof reviewRecommendationIdentities>>['results'][number];
@@ -58,7 +59,7 @@ export function IdentityReviewPanel({ tripId, imported = false }: { tripId: stri
         else { current.after = report.next; current.done = !report.next && !report.stopped; }
         if (report.deferred) current.deferred = [...new Set([...current.deferred, report.deferred])];
         save(current); remaining -= ids?.length ?? Math.min(remaining, Math.max(processed.length, BATCH_SIZE));
-        if (report.stopped) { toast.error('החיפוש נעצר; ההמלצות שנותרו ממתינות להמשך'); break; }
+        if (report.stopped) { toast.error(isQuotaExceeded(report) ? QUOTA_MESSAGES.identity : 'החיפוש נעצר; ההמלצות שנותרו ממתינות להמשך'); break; }
         // Scoped IDs already assigned/deleted are absent from the missing-identity query.
         if (ids && !report.stopped) {
           if (queue.length) for (const id of ids) { const index = queue.indexOf(id); if (index >= 0) queue.splice(index, 1); }

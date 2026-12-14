@@ -1,6 +1,8 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { fetchNearbyPlaces, parseNearbyInput, type NearbySearchResponse } from "./nearby-places.server";
+import { QUOTA_EXCEEDED } from "./google-quota";
+import { consumeGoogleQuota } from "./google-quota.server";
 
 export type PlaceResult = {
   id: string;
@@ -36,6 +38,8 @@ export type PlaceSuggestion = { placeId: string; main: string; secondary: string
 
 const TOKEN_RE = /^[A-Za-z0-9_-]{8,64}$/;
 
+type AutocompleteResponse = { suggestions: PlaceSuggestion[]; error?: string };
+
 export const autocompletePlaces = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { input: string; sessionToken: string }) => {
@@ -44,10 +48,12 @@ export const autocompletePlaces = createServerFn({ method: "POST" })
       throw new Error("invalid session");
     return { input: input.input.slice(0, 200).trim(), sessionToken: input.sessionToken };
   })
-  .handler(async ({ data }): Promise<{ suggestions: PlaceSuggestion[]; error?: string }> => {
+  .handler(async ({ data, context }): Promise<AutocompleteResponse> => {
     if (data.input.length < 2) return { suggestions: [] };
     const apiKey = process.env.GOOGLE_PLACES_KEY;
     if (!apiKey) return { suggestions: [], error: "missing_api_key" };
+    if (!(await consumeGoogleQuota(context.userId, "autocomplete")))
+      return { suggestions: [], error: QUOTA_EXCEEDED };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
@@ -110,9 +116,11 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
     const profile: "default" | "expense" = input.profile === "expense" ? "expense" : "default";
     return { placeId: input.placeId, sessionToken: input.sessionToken, profile };
   })
-  .handler(async ({ data }): Promise<{ place: PlaceResult | null; error?: string }> => {
+  .handler(async ({ data, context }): Promise<{ place: PlaceResult | null; error?: string }> => {
     const apiKey = process.env.GOOGLE_PLACES_KEY;
     if (!apiKey) return { place: null, error: "missing_api_key" };
+    if (!(await consumeGoogleQuota(context.userId, "details")))
+      return { place: null, error: QUOTA_EXCEEDED };
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
     try {
@@ -171,9 +179,12 @@ export const getPlaceDetails = createServerFn({ method: "POST" })
 export const searchNearbyPlaces = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
   .inputValidator((input: { lat: number; lng: number }) => parseNearbyInput(input))
-  .handler(async ({ data }): Promise<NearbySearchResponse> =>
-    fetchNearbyPlaces(process.env.GOOGLE_PLACES_KEY, data),
-  );
+  .handler(async ({ data, context }): Promise<NearbySearchResponse> => {
+    const apiKey = process.env.GOOGLE_PLACES_KEY;
+    if (apiKey && !(await consumeGoogleQuota(context.userId, "nearby")))
+      return { places: [], error: QUOTA_EXCEEDED };
+    return fetchNearbyPlaces(apiKey, data);
+  });
 
 /** Server-side ceiling for any client-requested photo width. */
 const MAX_PHOTO_WIDTH_PX = 800;
@@ -187,9 +198,11 @@ export const getPlacePhotoUrl = createServerFn({ method: "POST" })
       maxWidthPx: Math.min(Math.max(input.maxWidthPx ?? 400, 40), MAX_PHOTO_WIDTH_PX),
     };
   })
-  .handler(async ({ data }): Promise<{ url: string | null }> => {
+  .handler(async ({ data, context }): Promise<{ url: string | null; error?: string }> => {
     const apiKey = process.env.GOOGLE_PLACES_KEY;
     if (!apiKey) return { url: null };
+    if (!(await consumeGoogleQuota(context.userId, "photo")))
+      return { url: null, error: QUOTA_EXCEEDED };
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8000);
@@ -227,6 +240,7 @@ export type DestinationPhoto = {
   attributions: PhotoAttribution[];
   googleMapsUri: string | null;
   matched: "city" | "destination" | null;
+  error?: string;
 };
 
 type PlaceLite = {
@@ -366,7 +380,7 @@ export const getDestinationPhoto = createServerFn({ method: "POST" })
       destination: input.destination.slice(0, 120).trim(),
     };
   })
-  .handler(async ({ data }): Promise<DestinationPhoto> => {
+  .handler(async ({ data, context }): Promise<DestinationPhoto> => {
     const empty: DestinationPhoto = {
       url: null,
       attributions: [],
@@ -394,6 +408,11 @@ export const getDestinationPhoto = createServerFn({ method: "POST" })
       verify: [data.destination],
       matched: "destination",
     });
+
+    // Reserve the most this call can request: one search per attempt plus up to 2 photos.
+    const units = Math.min(attempts.length, 2) + 2;
+    if (!(await consumeGoogleQuota(context.userId, "destination", units)))
+      return { ...empty, error: QUOTA_EXCEEDED };
 
     let photoTries = 0;
     for (const attempt of attempts.slice(0, 2)) {
