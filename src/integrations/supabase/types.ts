@@ -27,6 +27,7 @@ export type Database = {
           trip_id: string | null
           user_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           expires_at: string
@@ -74,7 +75,9 @@ export type Database = {
           priority: string
           title: string
           trip_id: string
+          _checklist_sig: string | null
         }
+        ComputedFields: "_checklist_sig"
         Insert: {
           category?: string
           created_at?: string
@@ -113,7 +116,7 @@ export type Database = {
       }
       checklist_proposals: {
         Row: {
-          base: Json
+          base: NonNullable<Json>
           created_at: string
           created_by: string
           decided_at: string | null
@@ -121,16 +124,18 @@ export type Database = {
           id: string
           note: string | null
           op_count: number
-          ops: Json
+          ops: NonNullable<Json>
           payload_hash: string | null
           request_id: string | null
           result: Json | null
           status: string
           token_id: string | null
           trip_id: string
+          _checklist_analyze: Json | null
         }
+        ComputedFields: "_checklist_analyze"
         Insert: {
-          base?: Json
+          base?: NonNullable<Json>
           created_at?: string
           created_by: string
           decided_at?: string | null
@@ -138,7 +143,7 @@ export type Database = {
           id?: string
           note?: string | null
           op_count: number
-          ops: Json
+          ops: NonNullable<Json>
           payload_hash?: string | null
           request_id?: string | null
           result?: Json | null
@@ -147,7 +152,7 @@ export type Database = {
           trip_id: string
         }
         Update: {
-          base?: Json
+          base?: NonNullable<Json>
           created_at?: string
           created_by?: string
           decided_at?: string | null
@@ -155,7 +160,7 @@ export type Database = {
           id?: string
           note?: string | null
           op_count?: number
-          ops?: Json
+          ops?: NonNullable<Json>
           payload_hash?: string | null
           request_id?: string | null
           result?: Json | null
@@ -199,6 +204,7 @@ export type Database = {
           time_of_day: string | null
           title: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day_id: string
@@ -265,7 +271,7 @@ export type Database = {
           created_by: string
           day_id: string
           decided_at: string | null
-          entries: Json
+          entries: NonNullable<Json>
           entry_count: number
           expires_at: string
           fingerprint: string
@@ -279,12 +285,13 @@ export type Database = {
           token_id: string | null
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           created_by: string
           day_id: string
           decided_at?: string | null
-          entries: Json
+          entries: NonNullable<Json>
           entry_count: number
           expires_at?: string
           fingerprint: string
@@ -303,7 +310,7 @@ export type Database = {
           created_by?: string
           day_id?: string
           decided_at?: string | null
-          entries?: Json
+          entries?: NonNullable<Json>
           entry_count?: number
           expires_at?: string
           fingerprint?: string
@@ -352,6 +359,7 @@ export type Database = {
           status: string
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day_id: string
@@ -393,17 +401,18 @@ export type Database = {
         Row: {
           created_at: string
           day_id: string
-          entries: Json
+          entries: NonNullable<Json>
           entry_count: number
           id: string
           name: string
           reason: string
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           day_id: string
-          entries?: Json
+          entries?: NonNullable<Json>
           entry_count?: number
           id?: string
           name: string
@@ -413,7 +422,7 @@ export type Database = {
         Update: {
           created_at?: string
           day_id?: string
-          entries?: Json
+          entries?: NonNullable<Json>
           entry_count?: number
           id?: string
           name?: string
@@ -449,6 +458,7 @@ export type Database = {
           status: string
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           document_id?: string | null
@@ -502,7 +512,7 @@ export type Database = {
           created_by: string
           decided_at: string | null
           expires_at: string
-          fields: Json
+          fields: NonNullable<Json>
           id: string
           note: string | null
           payload_hash: string
@@ -514,14 +524,16 @@ export type Database = {
           trip_id: string
           upload_id: string | null
           wants_file: boolean
+          _doc_view_hash: string | null
         }
+        ComputedFields: "_doc_view_hash"
         Insert: {
           base?: string | null
           created_at?: string
           created_by: string
           decided_at?: string | null
           expires_at?: string
-          fields: Json
+          fields: NonNullable<Json>
           id?: string
           note?: string | null
           payload_hash: string
@@ -540,7 +552,7 @@ export type Database = {
           created_by?: string
           decided_at?: string | null
           expires_at?: string
-          fields?: Json
+          fields?: NonNullable<Json>
           id?: string
           note?: string | null
           payload_hash?: string
@@ -596,6 +608,7 @@ export type Database = {
           trip_id: string
           uploaded_by: string
         }
+        ComputedFields: never
         Insert: {
           cleaned_at?: string | null
           created_at?: string
@@ -670,6 +683,7 @@ export type Database = {
           type: string
           valid_date: string | null
         }
+        ComputedFields: never
         Insert: {
           amount_ils?: number | null
           barcode_type?: string | null
@@ -741,7 +755,9 @@ export type Database = {
           linked_recommendation_id: string | null
           location_name: string | null
           trip_id: string
+          _expense_sig: string | null
         }
+        ComputedFields: "_expense_sig"
         Insert: {
           amount_foreign?: number | null
           amount_ils: number
@@ -818,6 +834,7 @@ export type Database = {
           trip_id: string
           type: Database["public"]["Enums"]["hotel_type"]
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           booking_platform?: string | null
@@ -883,6 +900,7 @@ export type Database = {
           source_url: string | null
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           id?: string
@@ -911,7 +929,7 @@ export type Database = {
       }
       item_proposals: {
         Row: {
-          base: Json
+          base: NonNullable<Json>
           created_at: string
           created_by: string
           decided_at: string | null
@@ -920,16 +938,18 @@ export type Database = {
           kind: string
           note: string | null
           op_count: number
-          ops: Json
+          ops: NonNullable<Json>
           payload_hash: string
           request_id: string
           result: Json | null
           status: string
           token_id: string | null
           trip_id: string
+          _item_analyze: Json | null
         }
+        ComputedFields: "_item_analyze"
         Insert: {
-          base: Json
+          base: NonNullable<Json>
           created_at?: string
           created_by: string
           decided_at?: string | null
@@ -938,7 +958,7 @@ export type Database = {
           kind: string
           note?: string | null
           op_count: number
-          ops: Json
+          ops: NonNullable<Json>
           payload_hash: string
           request_id: string
           result?: Json | null
@@ -947,7 +967,7 @@ export type Database = {
           trip_id: string
         }
         Update: {
-          base?: Json
+          base?: NonNullable<Json>
           created_at?: string
           created_by?: string
           decided_at?: string | null
@@ -956,7 +976,7 @@ export type Database = {
           kind?: string
           note?: string | null
           op_count?: number
-          ops?: Json
+          ops?: NonNullable<Json>
           payload_hash?: string
           request_id?: string
           result?: Json | null
@@ -992,6 +1012,7 @@ export type Database = {
           trip_id: string
           version_id: string | null
         }
+        ComputedFields: never
         Insert: {
           city_label?: string | null
           created_at?: string
@@ -1039,6 +1060,7 @@ export type Database = {
           source: string
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           ai_tool?: string | null
           created_at?: string
@@ -1073,6 +1095,7 @@ export type Database = {
           recommendation_id: string
           source_id: string
         }
+        ComputedFields: never
         Insert: {
           created_at?: string
           recommendation_id: string
@@ -1129,6 +1152,7 @@ export type Database = {
           type: Database["public"]["Enums"]["rec_type"]
           visited_at: string | null
         }
+        ComputedFields: never
         Insert: {
           address?: string | null
           booking_deadline?: string | null
@@ -1145,7 +1169,7 @@ export type Database = {
           latitude?: number | null
           longitude?: number | null
           name: string
-          name_norm?: string | null
+          name_norm?: never
           notes?: string | null
           photo_url?: string | null
           provider?: string | null
@@ -1173,7 +1197,7 @@ export type Database = {
           latitude?: number | null
           longitude?: number | null
           name?: string
-          name_norm?: string | null
+          name_norm?: never
           notes?: string | null
           photo_url?: string | null
           provider?: string | null
@@ -1203,6 +1227,7 @@ export type Database = {
           manual_exchange_rate: number | null
           trip_id: string
         }
+        ComputedFields: never
         Insert: {
           base_currency?: string
           foreign_currency?: string
@@ -1229,7 +1254,6 @@ export type Database = {
       }
       trips: {
         Row: {
-          cover_photo_path: string | null
           created_at: string
           currency_code: string
           destination_country: string | null
@@ -1248,8 +1272,8 @@ export type Database = {
           travel_notes: string | null
           travel_pace: string
         }
+        ComputedFields: never
         Insert: {
-          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
@@ -1269,7 +1293,6 @@ export type Database = {
           travel_pace?: string
         }
         Update: {
-          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
@@ -1296,13 +1319,23 @@ export type Database = {
     }
     Functions: {
       _checklist_analyze: {
-        Args: { _p: Database["public"]["Tables"]["checklist_proposals"]["Row"] }
+        Args: {
+          _p: Omit<
+            Database["public"]["Tables"]["checklist_proposals"]["Row"],
+            Database["public"]["Tables"]["checklist_proposals"]["ComputedFields"]
+          >
+        }
         Returns: Json
       }
       _checklist_norm: { Args: { _t: string }; Returns: string }
       _checklist_op_error: { Args: { _o: Json }; Returns: string }
       _checklist_sig: {
-        Args: { _i: Database["public"]["Tables"]["checklist_items"]["Row"] }
+        Args: {
+          _i: Omit<
+            Database["public"]["Tables"]["checklist_items"]["Row"],
+            Database["public"]["Tables"]["checklist_items"]["ComputedFields"]
+          >
+        }
         Returns: string
       }
       _checklist_token_live: {
@@ -1313,7 +1346,10 @@ export type Database = {
       _checklist_view_hash: {
         Args: {
           _a: Json
-          _p: Database["public"]["Tables"]["checklist_proposals"]["Row"]
+          _p: Omit<
+            Database["public"]["Tables"]["checklist_proposals"]["Row"],
+            Database["public"]["Tables"]["checklist_proposals"]["ComputedFields"]
+          >
         }
         Returns: string
       }
@@ -1337,7 +1373,10 @@ export type Database = {
       }
       _doc_apply_check: {
         Args: {
-          _p: Database["public"]["Tables"]["document_proposals"]["Row"]
+          _p: Omit<
+            Database["public"]["Tables"]["document_proposals"]["Row"],
+            Database["public"]["Tables"]["document_proposals"]["ComputedFields"]
+          >
           _seen_hash: string
         }
         Returns: string
@@ -1352,16 +1391,31 @@ export type Database = {
         Returns: boolean
       }
       _doc_view_hash: {
-        Args: { _p: Database["public"]["Tables"]["document_proposals"]["Row"] }
+        Args: {
+          _p: Omit<
+            Database["public"]["Tables"]["document_proposals"]["Row"],
+            Database["public"]["Tables"]["document_proposals"]["ComputedFields"]
+          >
+        }
         Returns: string
       }
       _expense_sig: {
-        Args: { _e: Database["public"]["Tables"]["expenses"]["Row"] }
+        Args: {
+          _e: Omit<
+            Database["public"]["Tables"]["expenses"]["Row"],
+            Database["public"]["Tables"]["expenses"]["ComputedFields"]
+          >
+        }
         Returns: string
       }
       _is_google_maps_url: { Args: { _u: string }; Returns: boolean }
       _item_analyze: {
-        Args: { _p: Database["public"]["Tables"]["item_proposals"]["Row"] }
+        Args: {
+          _p: Omit<
+            Database["public"]["Tables"]["item_proposals"]["Row"],
+            Database["public"]["Tables"]["item_proposals"]["ComputedFields"]
+          >
+        }
         Returns: Json
       }
       _item_money_ctx: { Args: { _trip_id: string }; Returns: Json }
@@ -1376,7 +1430,10 @@ export type Database = {
       _item_view_hash: {
         Args: {
           _a: Json
-          _p: Database["public"]["Tables"]["item_proposals"]["Row"]
+          _p: Omit<
+            Database["public"]["Tables"]["item_proposals"]["Row"],
+            Database["public"]["Tables"]["item_proposals"]["ComputedFields"]
+          >
         }
         Returns: string
       }
