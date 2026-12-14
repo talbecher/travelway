@@ -5,6 +5,7 @@ import { Button } from '@/components/ui/button';
 import { BottomSheet } from '@/components/BottomSheet';
 import { toast } from 'sonner';
 import { IdentityReviewPanel } from './IdentityReviewPanel';
+import { isQuotaExceeded, QUOTA_MESSAGES } from "@/lib/google-quota";
 import { businessMapsLink } from '@/lib/place-identity';
 import { recommendationBusinessMedia, reviewRecommendationIdentities, applyRecommendationIdentity } from '@/lib/place-identity.functions';
 import { useQueryClient } from '@tanstack/react-query';
@@ -29,7 +30,7 @@ export function RecommendationBusiness({ id, placeId, name, tripId, onPhoto }: {
     {media && <div className="text-xs text-muted-foreground">
       {media.rating != null && <span dir="ltr">★ {media.rating} ({media.count ?? 0}) · Google Maps</span>}
       {media.openNow != null && <span> · {media.openNow ? 'פתוח עכשיו' : 'סגור עכשיו'}</span>}
-      {media.error && <span role="status">{media.error}</span>}
+      {media.error && <span role="status">{isQuotaExceeded(media) ? QUOTA_MESSAGES.media : media.error}</span>}
       {!media.error && media.rating == null && !media.photo && <span>אין תמונה או דירוג זמינים · Google Maps</span>}
       {media.photo && <div>Google Maps · {media.authors.map((author: { name: string; uri: string | null }, index: number) => author.uri?.startsWith('https://') ? <a className="underline" key={index} href={author.uri} target="_blank" rel="noreferrer">{author.name} </a> : <span key={index}>{author.name} </span>)}</div>}
     </div>}
@@ -52,7 +53,7 @@ function FindBusiness({ id, tripId }: { id: string; tripId: string }) {
     try {
       const response = await review({ data: { tripId, ids: [id], limit: 1 } });
       const row = response.results[0];
-      if (response.stopped || !row) setFound({ kind: 'message', text: 'החיפוש לא זמין כרגע' });
+      if (response.stopped || !row) setFound({ kind: 'message', text: isQuotaExceeded(response) ? QUOTA_MESSAGES.identity : 'החיפוש לא זמין כרגע' });
       else if (row.status === 'confident' && row.proposed && row.review) {
         const candidate = row.candidates.find(c => c.id === row.proposed!.id);
         setFound({ kind: 'confident', options: [{ id: row.proposed.id, name: row.proposed.name, address: row.proposed.address, distance: candidate?.distance ?? 0, review: row.review }] });

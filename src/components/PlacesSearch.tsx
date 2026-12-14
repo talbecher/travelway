@@ -7,6 +7,7 @@ import {
   getPlacePhotoUrl,
   type PlaceSuggestion,
 } from "@/lib/places.functions";
+import { isQuotaExceeded, QUOTA_MESSAGES } from "@/lib/google-quota";
 
 export type SelectedPlace = {
   name: string;
@@ -61,6 +62,8 @@ export function PlacesSearch({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [detailsError, setDetailsError] = useState(false);
+  // The daily Google quota ran out (autocomplete or details): show why, typing by hand still works.
+  const [quota, setQuota] = useState(false);
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(-1);
   const [pickingId, setPickingId] = useState<string | null>(null);
@@ -100,9 +103,11 @@ export function PlacesSearch({
       if (!mountedRef.current || my !== seqRef.current) return;
       if (r.error) {
         setError(true);
+        setQuota(isQuotaExceeded(r));
         setResults([]);
         return;
       }
+      setQuota(false);
       setResults(r.suggestions);
       setActive(-1);
     } catch {
@@ -173,6 +178,7 @@ export function PlacesSearch({
       if (stale()) return;
       if (!r.place) {
         setDetailsError(true);
+        setQuota(isQuotaExceeded(r));
         return;
       }
       const p = r.place;
@@ -271,7 +277,7 @@ export function PlacesSearch({
         <div className="absolute z-30 left-0 right-0 mt-1 bg-card border border-border rounded-lg shadow-lg max-h-[320px] overflow-y-auto">
           {detailsError && (
             <div className="p-3 text-xs text-[color:var(--accent-2)]" role="alert">
-              לא הצלחנו לטעון את פרטי המקום — נסה שוב
+              {quota ? QUOTA_MESSAGES.search : "לא הצלחנו לטעון את פרטי המקום — נסה שוב"}
             </div>
           )}
           {loading && (
@@ -281,7 +287,9 @@ export function PlacesSearch({
             </div>
           )}
           {!loading && error && (
-            <div className="p-3 text-xs text-[color:var(--accent-2)]">שגיאה בחיפוש — נסה שוב</div>
+            <div className="p-3 text-xs text-[color:var(--accent-2)]" role="alert">
+              {quota ? QUOTA_MESSAGES.search : "שגיאה בחיפוש — נסה שוב"}
+            </div>
           )}
           {!loading && !error && results.length === 0 && (
             <div className="p-3 text-xs text-muted-foreground">לא נמצאו תוצאות</div>

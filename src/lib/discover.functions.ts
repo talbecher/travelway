@@ -1,5 +1,7 @@
 import { createServerFn } from "@tanstack/react-start";
 import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
+import { QUOTA_EXCEEDED } from "./google-quota";
+import { consumeGoogleQuota } from "./google-quota.server";
 
 /* ---------- types ---------- */
 
@@ -70,6 +72,8 @@ export type DiscoverResponse = {
   /** shared with photo requests for per-search measurement */
   searchId?: string;
   results: DiscoverPlace[];
+  /** "quota_exceeded" when the daily Google quota stopped the search before any request */
+  error?: string;
 };
 
 /* ---------- config ---------- */
@@ -360,6 +364,10 @@ export const discoverPlaces = createServerFn({ method: "POST" })
       console.error("[discover] GOOGLE_PLACES_KEY missing");
       return { ok: false, message: "שירות המקומות אינו מוגדר.", results: [] };
     }
+    // One Place Details call plus one search per interest.
+    if (!(await consumeGoogleQuota(context.userId, "discover", interests.length + 1))) {
+      return { ok: false, message: FAIL_MESSAGES.quota, results: [], error: QUOTA_EXCEEDED };
+    }
 
     const searchId = crypto.randomUUID().slice(0, 8);
     const t0 = Date.now();
@@ -537,7 +545,7 @@ export const getDiscoverPhoto = createServerFn({ method: "POST" })
     const searchId = String(input?.searchId ?? "").replace(/[^a-z0-9-]/gi, "").slice(0, 16);
     return { photoName, searchId };
   })
-  .handler(async ({ data, context }): Promise<{ url: string | null }> => {
+  .handler(async ({ data, context }): Promise<{ url: string | null; error?: string }> => {
     if (!PHOTO_NAME_RE.test(data.photoName) || data.photoName.length > 2000) {
       console.warn(`[discover] photoMedia searchId=${data.searchId || "-"} rejected len=${data.photoName.length}`);
       return { url: null };
@@ -545,6 +553,8 @@ export const getDiscoverPhoto = createServerFn({ method: "POST" })
     if (!isPilotUser(context.userId)) return { url: null };
     const apiKey = process.env.GOOGLE_PLACES_KEY;
     if (!apiKey) return { url: null };
+    if (!(await consumeGoogleQuota(context.userId, "discover_photo")))
+      return { url: null, error: QUOTA_EXCEEDED };
     const t = Date.now();
     const url = await resolvePhoto(apiKey, data.photoName);
     console.info(`[discover] photoMedia searchId=${data.searchId || "-"} ok=${!!url} ms=${Date.now() - t}`);

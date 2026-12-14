@@ -4,6 +4,8 @@ import { z } from 'zod';
 import { identityInput, searchBusiness, placesRequest, signReview } from './place-identity.server';
 import { isGooglePhoto } from './place-identity';
 import { applyReviewedIdentity } from './place-identity-apply.server';
+import { QUOTA_EXCEEDED } from "./google-quota";
+import { consumeGoogleQuota } from "./google-quota.server";
 import { setResponseHeader } from '@tanstack/react-start/server';
 
 const scope = z.object({ tripId: z.string().uuid(), id: z.string().uuid() });
@@ -15,7 +17,8 @@ export const matchNewRecommendation = createServerFn({ method: 'POST' })
     const { data: trip } = await context.supabase.from('trips').select('id').eq('id', data.tripId).maybeSingle();
     if (!trip) throw new Error('אין גישה לטיול');
     const key = process.env['GOOGLE_MAPS_API_KEY'] ?? process.env['GOOGLE_PLACES_KEY'];
-    return searchBusiness(data, key ? { key, gatewayKey: process.env['GOOGLE_MAPS_API_KEY'] ? process.env['LOVABLE_API_KEY'] : undefined } : null);
+    const reserve = () => consumeGoogleQuota(context.userId, "identity");
+    return searchBusiness(data, key ? { key, gatewayKey: process.env['GOOGLE_MAPS_API_KEY'] ? process.env['LOVABLE_API_KEY'] : undefined } : null, reserve);
   });
 
 export const reviewRecommendationIdentities = createServerFn({ method: 'POST' })
@@ -41,10 +44,12 @@ export const reviewRecommendationIdentities = createServerFn({ method: 'POST' })
         results.push({ id: row.id, name: row.name, status: 'existing' as const, candidates: [], proposed: null, review: null, missingPhoto });
         continue;
       }
-      const match = await searchBusiness({ tripId: data.tripId, ...row }, credentials);
+      const reserve = () => consumeGoogleQuota(context.userId, "identity");
+      const match = await searchBusiness({ tripId: data.tripId, ...row }, credentials, reserve);
       requests += match.requests;
       if (match.status === 'api_failure') {
-        return { results, requests, next: results.at(-1)?.id ?? data.after ?? null, stopped: true, deferred: row.id };
+        const error = match.error === QUOTA_EXCEEDED ? QUOTA_EXCEEDED : undefined;
+        return { results, requests, next: results.at(-1)?.id ?? data.after ?? null, stopped: true, deferred: row.id, error };
       }
       const expires = Date.now() + 30 * 60 * 1000;
       const review = match.proposed && secret ? await signReview({ userId: context.userId, tripId: data.tripId, row, placeId: match.proposed.id, expires }, secret) : null;
@@ -54,7 +59,7 @@ export const reviewRecommendationIdentities = createServerFn({ method: 'POST' })
       results.push({ id: row.id, name: row.name, status: match.status, candidates, proposed: match.proposed, review, missingPhoto, error: match.error });
     }
     const last = results.at(-1);
-    return { results, requests, next: !data.ids && last && rows?.length === data.limit + 1 ? last.id : null, stopped: false, deferred: null };
+    return { results, requests, next: !data.ids && last && rows?.length === data.limit + 1 ? last.id : null, stopped: false, deferred: null, error: undefined };
   });
 
 export const applyRecommendationIdentity = createServerFn({ method: 'POST' })
@@ -102,6 +107,17 @@ export const recommendationBusinessMedia = createServerFn({ method: 'POST' })
         return { photo: null, rating: null, count: null, openNow: null, authors: [], error: null };
       }
       const mask = data.photoOnly ? PHOTO_MASK : ownPhoto ? RATING_MASK : FULL_MASK;
+      // Details, plus the photo media request when photos are asked for.
+      if (!(await consumeGoogleQuota(context.userId, "media", mask === RATING_MASK ? 1 : 2))) {
+        return {
+          photo: null,
+          rating: null,
+          count: null,
+          openNow: null,
+          authors: [],
+          error: QUOTA_EXCEEDED,
+        };
+      }
       const place = await placesRequest(credentials, `places/${encodeURIComponent(row.provider_place_id)}`, mask);
       const first = place.photos?.[0];
       let photo: string | null = null;
