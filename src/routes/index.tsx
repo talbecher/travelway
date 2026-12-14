@@ -912,7 +912,7 @@ function Home() {
           fallbackBackground={destinationTheme.heroGradient}
           destination={trip.destination_country ?? null}
           tripId={trip.id}
-          coverPath={trip.cover_photo_path ?? null}
+          coverPath={"cover_photo_path" in trip && typeof trip.cover_photo_path === "string" ? trip.cover_photo_path : null}
         />
 
         {urgent && (

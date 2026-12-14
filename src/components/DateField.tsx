@@ -5,6 +5,7 @@ import { CalendarIcon, X } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Calendar } from "@/components/ui/calendar";
 import { cn } from "@/lib/utils";
+import { dateFieldRange } from "@/lib/date-field-range";
 
 function isoToDate(iso: string | null | undefined): Date | undefined {
   if (!iso) return undefined;
@@ -45,6 +46,7 @@ export function DateField({
   const date = isoToDate(value);
   const minDate = isoToDate(min);
   const maxDate = isoToDate(max);
+  const range = dateFieldRange(new Date(), date, minDate, maxDate);
   const label = date ? format(date, labelFormat, { locale: he }) : placeholder;
   const h = size === "sm" ? "h-10" : "h-11";
   return (
@@ -103,6 +105,8 @@ export function DateField({
           locale={he}
           dir="rtl"
           captionLayout="dropdown"
+          startMonth={range.startMonth}
+          endMonth={range.endMonth}
           className={cn("p-3 pointer-events-auto")}
         />
       </PopoverContent>

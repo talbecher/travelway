@@ -1,5 +1,9 @@
 # Project monitoring — 10 findings fix round — done
 
+## Trip date picker — December 2026 limit
+- [x] Remove the implicit current-year ceiling from the shared date picker for create/edit, preserving explicit min/max.
+- [x] 54 focused/regression tests pass; automatic build OK. Signed-in edit selected 05.01.2027, create selected 03.01.2027–05.01.2028; earlier end date stays disabled. Desktop/mobile checked without submitting forms or changing trip records. No publication.
+
 ## Focused navigation, home actions and map-card refresh
 - [x] Five bottom tabs with an Other drawer for phrasebook, checklist and documents.
 - [x] Six enlarged active-home action tiles with semantic icon colors.

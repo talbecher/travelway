@@ -22,6 +22,16 @@ const searchSchema = z.object({
 
 export const Route = createFileRoute("/onboarding")({
   validateSearch: searchSchema,
+  head: () => ({
+    meta: [
+      { title: "TravelWay — יצירה ועריכת טיול" },
+      { name: "description", content: "בחרו יעד ותאריכים או עדכנו את פרטי הטיול שלכם ב־TravelWay." },
+      { property: "og:title", content: "TravelWay — יצירה ועריכת טיול" },
+      { property: "og:description", content: "בחרו יעד ותאריכים או עדכנו את פרטי הטיול שלכם ב־TravelWay." },
+      { property: "og:type", content: "website" },
+      { name: "twitter:card", content: "summary" },
+    ],
+  }),
   component: Onboarding,
 });
 

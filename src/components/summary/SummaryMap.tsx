@@ -122,7 +122,7 @@ export default function SummaryMap({ route, places }: SummaryMapProps) {
           maxZoom={18}
           minZoom={2}
         />
-        {line.length > 1 && <Polyline positions={line.map((p) => [p.lat, p.lng])} pathOptions={{ color: ACCENT, weight: 3, opacity: 0.85, dashArray: "8 6" }} />}
+        {line.length > 1 && <Polyline positions={line.map((p): [number, number] => [p.lat, p.lng])} pathOptions={{ color: ACCENT, weight: 3, opacity: 0.85, dashArray: "8 6" }} />}
         {pins.map((p) => (
           <CircleMarker
             key={p.id}
