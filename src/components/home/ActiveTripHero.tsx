@@ -8,7 +8,14 @@ import { WEATHER_LABELS_HE, weatherForecastUrl } from "@/lib/weather";
 import { useOnline } from "@/hooks/use-online";
 import type { LatLng } from "@/lib/coords";
 import { tripCountryCode } from "@/lib/weather-location";
-import { getDestinationPhoto } from "@/lib/places.functions";
+import { getDestinationPhoto, PLACE_NOT_FOUND } from "@/lib/places.functions";
+import { useCoverUrl } from "@/hooks/use-trip-cover";
+import {
+  browserDestPlaceStorage,
+  forgetDestPlace,
+  readDestPlace,
+  rememberDestPlace,
+} from "@/lib/destination-place-cache";
 import ambienceImage from "@/assets/travel-ambience.jpg";
 import { Info, ExternalLink } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -26,6 +33,8 @@ export function ActiveTripHero({
   imageUrls,
   fallbackBackground,
   destination,
+  tripId = null,
+  coverPath = null,
 }: {
   title: string;
   dayNumber: number | null;
@@ -39,6 +48,9 @@ export function ActiveTripHero({
   imageUrls: string[];
   fallbackBackground: string;
   destination?: string | null;
+  tripId?: string | null;
+  /** trips.cover_photo_path: the uploaded cover comes first, with no Google request at all. */
+  coverPath?: string | null;
 }) {
   const [loadedImageUrl, setLoadedImageUrl] = useState<string | null>(null);
   const [dayImagesExhausted, setDayImagesExhausted] = useState(false);
@@ -50,6 +62,9 @@ export function ActiveTripHero({
 
   const destinationTerm = destination?.trim() || null;
   const photoLocationTerm = photoLocation?.trim() || null;
+  const cover = useCoverUrl(tripId, coverPath);
+  // While the cover is being signed its url is null and the theme background shows.
+  const coverActive = !!coverPath && !cover.failed;
 
   useEffect(() => {
     let cancelled = false;
@@ -80,27 +95,46 @@ export function ActiveTripHero({
 
   const { data: destinationPhoto } = useQuery({
     queryKey: ["destination-photo", destinationTerm, photoLocationTerm],
-    enabled: dayImagesExhausted && isOnline && !!destinationTerm,
+    enabled: !coverActive && dayImagesExhausted && isOnline && !!destinationTerm,
     retry: false,
-    // Google photo URIs are short-lived references; refetch on a new session
-    // rather than caching them long-term.
-    gcTime: 15 * 60 * 1000,
-    staleTime: 10 * 60 * 1000,
-    queryFn: () =>
-      fetchDestinationPhoto({ data: { city: photoLocationTerm, destination: destinationTerm! } }),
+    // Memory only ("destination-photo" is never persisted): Google photo URIs are short-lived.
+    gcTime: 60 * 60 * 1000,
+    staleTime: 60 * 60 * 1000,
+    queryFn: async () => {
+      const storage = browserDestPlaceStorage();
+      const placeId = readDestPlace(storage, destinationTerm, photoLocationTerm);
+      const ask = (id: string | null) =>
+        fetchDestinationPhoto({
+          data: { city: photoLocationTerm, destination: destinationTerm!, placeId: id },
+        });
+      let result = await ask(placeId);
+      if (placeId && result.error === PLACE_NOT_FOUND) {
+        forgetDestPlace(storage, destinationTerm, photoLocationTerm);
+        result = await ask(null);
+      }
+      if (!result.error && result.placeId && result.placeId !== placeId) {
+        rememberDestPlace(storage, destinationTerm, photoLocationTerm, result.placeId);
+      }
+      return result;
+    },
   });
 
   const [destinationPhotoFailed, setDestinationPhotoFailed] = useState(false);
   const destinationUrl =
-    dayImagesExhausted && !destinationPhotoFailed ? destinationPhoto?.url ?? null : null;
+    !coverActive && dayImagesExhausted && !destinationPhotoFailed
+      ? (destinationPhoto?.url ?? null)
+      : null;
 
   useEffect(() => {
     setDestinationPhotoFailed(false);
   }, [destinationPhoto?.url]);
 
-  const backgroundUrl =
-    loadedImageUrl ?? destinationUrl ?? (dayImagesExhausted && !ambienceFailed ? ambienceImage : null);
-  const showsPlacesPhoto = !loadedImageUrl && !!destinationUrl;
+  const backgroundUrl = coverActive
+    ? cover.url
+    : (loadedImageUrl ??
+      destinationUrl ??
+      (dayImagesExhausted && !ambienceFailed ? ambienceImage : null));
+  const showsPlacesPhoto = !coverActive && !loadedImageUrl && !!destinationUrl;
   const attributions = showsPlacesPhoto ? destinationPhoto?.attributions ?? [] : [];
 
   const reliableWeatherLocation = weatherLocation?.trim() || null;
@@ -127,7 +161,9 @@ export function ActiveTripHero({
             alt=""
             className="absolute inset-0 -z-20 h-full w-full object-cover"
             onError={() => {
-              if (destinationUrl && backgroundUrl === destinationUrl) setDestinationPhotoFailed(true);
+              if (coverActive) cover.onError();
+              else if (destinationUrl && backgroundUrl === destinationUrl)
+                setDestinationPhotoFailed(true);
               else if (backgroundUrl === ambienceImage) setAmbienceFailed(true);
             }}
           />

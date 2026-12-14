@@ -911,6 +911,8 @@ function Home() {
           imageUrls={heroImageCandidates}
           fallbackBackground={destinationTheme.heroGradient}
           destination={trip.destination_country ?? null}
+          tripId={trip.id}
+          coverPath={trip.cover_photo_path ?? null}
         />
 
         {urgent && (
