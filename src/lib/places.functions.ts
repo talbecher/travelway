@@ -3,6 +3,7 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 import { fetchNearbyPlaces, parseNearbyInput, type NearbySearchResponse } from "./nearby-places.server";
 import { QUOTA_EXCEEDED } from "./google-quota";
 import { consumeGoogleQuota } from "./google-quota.server";
+import { PLACE_ID_RE } from "./destination-place-cache";
 
 export type PlaceResult = {
   id: string;
@@ -229,6 +230,9 @@ export const getPlacePhotoUrl = createServerFn({ method: "POST" })
 
 /* ---------- destination ambience photo (read-only) ---------- */
 
+/** getDestinationPhoto: the stored placeId is gone at Google; forget it and search again. */
+export const PLACE_NOT_FOUND = "place_not_found";
+
 export type PhotoAttribution = {
   name: string;
   uri: string | null;
@@ -240,6 +244,9 @@ export type DestinationPhoto = {
   attributions: PhotoAttribution[];
   googleMapsUri: string | null;
   matched: "city" | "destination" | null;
+  /** The Google place the photo came from, so the device can skip the search next time. */
+  placeId?: string | null;
+  /** "quota_exceeded", or "place_not_found" when a stored placeId no longer exists. */
   error?: string;
 };
 
@@ -358,6 +365,44 @@ async function resolvePhotoUri(
   }
 }
 
+/** Place Details for a known place: photos only. "not_found" when Google no longer has it. */
+async function destinationPlaceById(
+  apiKey: string,
+  placeId: string,
+): Promise<PlaceLite | "not_found" | null> {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 8000);
+  try {
+    const url = `https://places.googleapis.com/v1/places/${encodeURIComponent(placeId)}`;
+    const res = await fetch(url, {
+      method: "GET",
+      signal: controller.signal,
+      headers: { "X-Goog-Api-Key": apiKey, "X-Goog-FieldMask": "photos" },
+    });
+    clearTimeout(timeout);
+    if (res.status === 404) return "not_found";
+    if (!res.ok) {
+      console.error("[destinationPhoto] details http", res.status);
+      return null;
+    }
+    return (await res.json()) as PlaceLite;
+  } catch (e) {
+    clearTimeout(timeout);
+    console.error("[destinationPhoto] details error", e);
+    return null;
+  }
+}
+
+function photoAttributions(photo: NonNullable<PlaceLite["photos"]>[number]): PhotoAttribution[] {
+  return (photo.authorAttributions ?? [])
+    .filter((a) => a.displayName)
+    .map((a) => ({
+      name: a.displayName ?? "",
+      uri: a.uri ?? null,
+      photoUri: a.photoUri ?? null,
+    }));
+}
+
 /** Pick landscape photos first, then anything else. */
 function rankPhotos(place: PlaceLite) {
   return [...(place.photos ?? [])]
@@ -373,13 +418,17 @@ function rankPhotos(place: PlaceLite) {
 
 export const getDestinationPhoto = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { city?: string | null; destination: string }) => {
-    if (!input || typeof input.destination !== "string") throw new Error("destination required");
-    return {
-      city: typeof input.city === "string" ? input.city.slice(0, 100).trim() : null,
-      destination: input.destination.slice(0, 120).trim(),
-    };
-  })
+  .inputValidator(
+    (input: { city?: string | null; destination: string; placeId?: string | null }) => {
+      if (!input || typeof input.destination !== "string") throw new Error("destination required");
+      const placeId = typeof input.placeId === "string" ? input.placeId : null;
+      return {
+        city: typeof input.city === "string" ? input.city.slice(0, 100).trim() : null,
+        destination: input.destination.slice(0, 120).trim(),
+        placeId: placeId && PLACE_ID_RE.test(placeId) ? placeId : null,
+      };
+    },
+  )
   .handler(async ({ data, context }): Promise<DestinationPhoto> => {
     const empty: DestinationPhoto = {
       url: null,
@@ -389,6 +438,24 @@ export const getDestinationPhoto = createServerFn({ method: "POST" })
     };
     const apiKey = process.env.GOOGLE_PLACES_KEY;
     if (!apiKey || !data.destination) return empty;
+
+    // A place found before on this device: Place Details (photos only) + one photo = 2 units.
+    if (data.placeId) {
+      if (!(await consumeGoogleQuota(context.userId, "destination", 2)))
+        return { ...empty, error: QUOTA_EXCEEDED };
+      const place = await destinationPlaceById(apiKey, data.placeId);
+      if (place === "not_found") return { ...empty, error: PLACE_NOT_FOUND };
+      const photo = place ? rankPhotos(place)[0] : undefined;
+      const uri = photo ? await resolvePhotoUri(apiKey, photo.name) : null;
+      if (!photo || !uri) return { ...empty, placeId: data.placeId };
+      return {
+        url: uri,
+        attributions: photoAttributions(photo),
+        googleMapsUri: photo.googleMapsUri ?? null,
+        matched: null,
+        placeId: data.placeId,
+      };
+    }
 
     // Ambiguous / multi-country destination text — don't guess.
     if (/[,/|]|\band\b|\bו-|\+/.test(data.destination)) {
@@ -426,18 +493,12 @@ export const getDestinationPhoto = createServerFn({ method: "POST" })
         photoTries += 1;
         const uri = await resolvePhotoUri(apiKey, photo.name);
         if (!uri) continue;
-        const attributions: PhotoAttribution[] = (photo.authorAttributions ?? [])
-          .filter((a) => a.displayName)
-          .map((a) => ({
-            name: a.displayName ?? "",
-            uri: a.uri ?? null,
-            photoUri: a.photoUri ?? null,
-          }));
         return {
           url: uri,
-          attributions,
+          attributions: photoAttributions(photo),
           googleMapsUri: photo.googleMapsUri ?? null,
           matched: attempt.matched,
+          placeId: place.id ?? null,
         };
       }
       if (photoTries >= 2) break;
