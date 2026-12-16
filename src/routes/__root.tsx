@@ -37,6 +37,7 @@ import { isGateExemptPath } from "@/lib/legal";
 import { readPendingJoin } from "@/lib/pending-join";
 import { LegalLinks } from "@/components/LegalLinks";
 import { FeedbackLink } from "@/components/FeedbackLink";
+import { InstallAppRow, InstallBanner } from "@/components/InstallApp";
 
 const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(!t){localStorage.setItem('theme','light');t='light';}if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();`;
 
@@ -216,6 +217,7 @@ function AppShell() {
       <GlobalSearch open={searchOpen} onOpenChange={setSearchOpen} />
 
       <main className="max-w-md mx-auto px-4 pb-[calc(74px+env(safe-area-inset-bottom))]">
+        {pathname === "/" && <InstallBanner />}
         <Outlet />
       </main>
       {!isOnboarding && <GlobalFab />}
@@ -361,6 +363,7 @@ function SwitchTripButton() {
         >
           גישת AI לקריאת הטיול
         </Link>
+        <InstallAppRow className="mt-3" />
         <LegalLinks className="mt-3 block text-center text-xs text-muted-foreground" />
         <div className="text-center text-muted-foreground"><FeedbackLink /></div>
         <div className="mt-3 border-t border-border pt-2">
