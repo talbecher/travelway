@@ -58,7 +58,7 @@ import { linkedRecNameConflict, stopNamesLinkedRec } from "@/lib/stop-rec-link";
 import { ArrivalSheet } from "@/components/ArrivalSheet";
 import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
 import { isJapanTrip } from "@/lib/trip-country";
-import { TRANSPORT_TYPE_OPTIONS, isTransportType } from "@/lib/transport-types";
+import { isTransportType, transportOptionsFor } from "@/lib/transport-types";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { useTodayKey } from "@/hooks/use-today-key";
@@ -4361,7 +4361,7 @@ function TransportForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps)
       <div><L>סוג</L>
         <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
           {!isTransportType(kind) && <option>{kind}</option>}
-          {TRANSPORT_TYPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
+          {transportOptionsFor(kind).map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </div>
       <div className="grid grid-cols-2 gap-2">
