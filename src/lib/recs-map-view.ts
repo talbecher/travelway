@@ -11,8 +11,9 @@ export type ViewPin = MapLatLng & { city: string | null };
 /** Zoom used when centering on the user's position (~1 km radius on a phone screen). */
 export const USER_ZOOM = 15;
 export const SINGLE_PIN_ZOOM = 15;
-export const DEFAULT_CENTER: MapLatLng = { lat: 35.6762, lng: 139.6503 };
-export const DEFAULT_ZOOM = 10;
+/** Nothing to show and no known trip country: the world, never one specific city. */
+export const DEFAULT_CENTER: MapLatLng = { lat: 25, lng: 10 };
+export const DEFAULT_ZOOM = 3;
 
 export type RecsMapView =
   | { kind: "user"; center: MapLatLng; zoom: number }
@@ -54,6 +55,8 @@ export function chooseRecsMapView(input: {
   todayCity: string | null;
   mode?: "fit" | "radius";
   radiusM?: number;
+  /** Empty-map view of the trip's country (destination-profile); the world when omitted. */
+  fallback?: { center: MapLatLng; zoom: number } | null;
 }): RecsMapView {
   const { pins, userPos, todayCity } = input;
   if (input.mode === "radius" && input.radiusM && userPos) {
@@ -64,7 +67,7 @@ export function chooseRecsMapView(input: {
     const inCity = pins.filter((p) => cityMatches(p.city, todayCity));
     if (inCity.length > 0) return { kind: "city", city: todayCity, points: inCity.map(({ lat, lng }) => ({ lat, lng })) };
   }
-  if (pins.length === 0) return { kind: "default", center: DEFAULT_CENTER, zoom: DEFAULT_ZOOM };
+  if (pins.length === 0) return { kind: "default", center: input.fallback?.center ?? DEFAULT_CENTER, zoom: input.fallback?.zoom ?? DEFAULT_ZOOM };
   return { kind: "fit", points: pins.map(({ lat, lng }) => ({ lat, lng })) };
 }
 

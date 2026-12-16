@@ -25,8 +25,14 @@ describe("chooseRecsMapView", () => {
   test("no position and no active trip: fit all", () => {
     expect(chooseRecsMapView({ pins: [tokyo, kyoto], userPos: null, todayCity: null }).kind).toBe("fit");
   });
-  test("no pins, no position: default center", () => {
-    expect(chooseRecsMapView({ pins: [], userPos: null, todayCity: "Tokyo" })).toEqual({ kind: "default", center: DEFAULT_CENTER, zoom: 10 });
+  test("no pins, no position, no known country: the world, not Tokyo", () => {
+    expect(chooseRecsMapView({ pins: [], userPos: null, todayCity: "Tokyo" })).toEqual({ kind: "default", center: DEFAULT_CENTER, zoom: 3 });
+    expect(DEFAULT_CENTER.lng).not.toBeCloseTo(139.65, 0);
+  });
+  test("no pins, no position: the trip country's view", () => {
+    const italy = { center: { lat: 42.8, lng: 12.6 }, zoom: 5 };
+    expect(chooseRecsMapView({ pins: [], userPos: null, todayCity: null, fallback: italy })).toEqual({ kind: "default", ...italy });
+    expect(chooseRecsMapView({ pins: [kyoto], userPos: null, todayCity: null, fallback: italy }).kind).toBe("fit");
   });
   test("near mode fits the chosen radius around the user", () => {
     expect(chooseRecsMapView({ pins: [tokyo], userPos: user, todayCity: "Tokyo", mode: "radius", radiusM: 3000 }))

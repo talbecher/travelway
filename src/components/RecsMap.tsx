@@ -6,6 +6,8 @@ import "leaflet.markercluster/dist/MarkerCluster.css";
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 import { MapSkeleton } from "@/components/MapSkeleton";
 import { GeoErrorBubble, LocateButton, radiusBounds, userLocationIcon } from "@/components/map-user-location";
+import { useTrip } from "@/hooks/use-trip";
+import { tripMapView } from "@/lib/destination-profile";
 import { chooseRecsMapView, SINGLE_PIN_ZOOM, viewKey, type RecsMapView } from "@/lib/recs-map-view";
 
 export type RecPin = {
@@ -286,9 +288,11 @@ export default function RecsMap({
     return () => clearTimeout(t);
   }, [geoError]);
 
+  const { data: trip } = useTrip();
+  const destination = trip?.destination_country ?? null;
   const view = useMemo(
-    () => chooseRecsMapView({ pins: validPins, userPos, todayCity, mode: radiusMode ? "radius" : "fit", radiusM }),
-    [validPins, userPos, todayCity, radiusMode, radiusM],
+    () => chooseRecsMapView({ pins: validPins, userPos, todayCity, mode: radiusMode ? "radius" : "fit", radiusM, fallback: tripMapView(destination) }),
+    [validPins, userPos, todayCity, radiusMode, radiusM, destination],
   );
   // First paint near the chosen view (InitialView then refines it); only read on mount.
   const center: [number, number] = view.kind === "city" || view.kind === "fit"

@@ -1,7 +1,6 @@
 // Pure helpers that decide WHERE the weather chip's forecast is fetched for.
 // Order: today's own coordinates → country-filtered geocoding of a short name.
 // Never falls back to an unfiltered first geocoding hit in another country.
-import { COUNTRIES } from "./countries";
 import type { LatLng } from "./coords";
 import { resolveDayLocation, type StoredLocation } from "./day-location";
 
@@ -58,35 +57,7 @@ export function weatherQueryName(label: string | null | undefined): string | nul
   return first || null;
 }
 
-/** ISO 3166-1 alpha-2 code for a trip's destination_country (Hebrew, English or code). */
-export function tripCountryCode(destination: string | null | undefined): string | null {
-  const first = destination
-    ?.trim()
-    .split(/\s*[,/·|]\s*/)[0]
-    ?.trim();
-  if (!first) return null;
-  const lower = first.toLowerCase();
-  const match = COUNTRIES.find(
-    (c) => c.he === first || c.en.toLowerCase() === lower || c.code.toLowerCase() === lower,
-  );
-  if (match) return match.code;
-  const aliases: Record<string, string> = {
-    'ארה"ב': "US",
-    ארהב: "US",
-    "ארצות הברית": "US",
-    usa: "US",
-    "united states": "US",
-    אנגליה: "GB",
-    בריטניה: "GB",
-    england: "GB",
-    uk: "GB",
-    "united kingdom": "GB",
-    "צ'כיה": "CZ",
-    czechia: "CZ",
-    "czech republic": "CZ",
-  };
-  return aliases[first] ?? aliases[lower] ?? null;
-}
+export { tripCountryCode } from "./trip-country";
 
 export type GeocodeResult = { latitude: number; longitude: number; country_code?: string | null };
 

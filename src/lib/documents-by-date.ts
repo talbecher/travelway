@@ -5,18 +5,15 @@
  * morning, and at 01:00 UTC it is still "yesterday" in UTC terms but morning in Tokyo.
  */
 
-/** Trips have no stored time zone yet; the app's trips are in Japan. */
-export const TRIP_TIME_ZONE = "Asia/Tokyo";
-
 export type DocDateFilter = "today" | "tomorrow" | "all";
 
 const DATE_KEY = /^\d{4}-\d{2}-\d{2}$/;
 
 /** Calendar date (YYYY-MM-DD) of `now` in `timeZone`. */
-export function dateKeyInTimeZone(now: Date, timeZone: string = TRIP_TIME_ZONE): string {
+export function dateKeyInTimeZone(now: Date, timeZone?: string | null): string {
   // en-CA formats as YYYY-MM-DD.
   return new Intl.DateTimeFormat("en-CA", {
-    timeZone,
+    ...(timeZone ? { timeZone } : {}), // none: the device's own zone
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
