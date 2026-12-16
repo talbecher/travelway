@@ -75,6 +75,8 @@ SELECT name, applied FROM (VALUES
   (23, '0023_trip_membership',
        EXISTS (SELECT 1 FROM f WHERE proname = 'leave_trip' AND pronargs = 1)
        AND EXISTS (SELECT 1 FROM f WHERE proname = 'remove_trip_member' AND pronargs = 2)),
+  (25, '0025_get_trip_members',
+       EXISTS (SELECT 1 FROM f WHERE proname = 'get_trip_members' AND pronargs = 1)),
   (99, 'prerequisite: storage bucket trip-files (0004-0006, 0019)',
        EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'trip-files'))
 ) AS v(ord, name, applied)
