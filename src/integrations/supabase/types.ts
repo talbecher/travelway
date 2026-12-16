@@ -810,6 +810,28 @@ export type Database = {
           },
         ]
       }
+      google_api_usage: {
+        Row: {
+          day: string
+          kind: string
+          scope: string
+          units: number
+        }
+        ComputedFields: never
+        Insert: {
+          day: string
+          kind: string
+          scope: string
+          units: number
+        }
+        Update: {
+          day?: string
+          kind?: string
+          scope?: string
+          units?: number
+        }
+        Relationships: []
+      }
       hotels: {
         Row: {
           address: string | null
@@ -1254,6 +1276,7 @@ export type Database = {
       }
       trips: {
         Row: {
+          cover_photo_path: string | null
           created_at: string
           currency_code: string
           destination_country: string | null
@@ -1274,6 +1297,7 @@ export type Database = {
         }
         ComputedFields: never
         Insert: {
+          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
@@ -1293,6 +1317,7 @@ export type Database = {
           travel_pace?: string
         }
         Update: {
+          cover_photo_path?: string | null
           created_at?: string
           currency_code?: string
           destination_country?: string | null
@@ -1563,6 +1588,16 @@ export type Database = {
         Returns: Json
       }
       claim_share: { Args: { _token: string }; Returns: string }
+      consume_google_quota: {
+        Args: {
+          _global_limit: number
+          _kind: string
+          _units: number
+          _user: string
+          _user_limit: number
+        }
+        Returns: string
+      }
       detach_document_file: { Args: { _document_id: string }; Returns: Json }
       document_proposal_staged_path: {
         Args: { _proposal_id: string }
