@@ -12,6 +12,7 @@ import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { DateField } from "@/components/DateField";
+import { LegalLinks } from "@/components/LegalLinks";
 import { Plane, Share2, Trash2, Pencil, Compass, CalendarDays, Users, Wallet, Tag, Coins, Sparkles, ChevronDown, ArrowLeft } from "lucide-react";
 import { CURRENCIES, isValidCurrency, searchCountries, type Country } from "@/lib/countries";
 
@@ -610,6 +611,9 @@ function Onboarding() {
           </button>
         </div>
       </form>
+      <p className="text-center text-xs text-[color:var(--ob-muted)]">
+        <LegalLinks />
+      </p>
       {!isEditing && (submit.isPending || submit.isSuccess) && (
         <CreatingOverlay destination={destination.trim() || title.trim()} />
       )}

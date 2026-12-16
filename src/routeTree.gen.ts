@@ -17,8 +17,10 @@ import { Route as DocumentsRouteImport } from './routes/documents'
 import { Route as ItineraryRouteImport } from './routes/itinerary'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as PhrasebookRouteImport } from './routes/phrasebook'
+import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RecommendationsRouteImport } from './routes/recommendations'
 import { Route as SummaryRouteImport } from './routes/summary'
+import { Route as TermsRouteImport } from './routes/terms'
 import { Route as ChecklistProposalsIdRouteImport } from './routes/checklist-proposals.$id'
 import { Route as DayProposalsIdRouteImport } from './routes/day-proposals.$id'
 import { Route as DocumentProposalsIdRouteImport } from './routes/document-proposals.$id'
@@ -76,6 +78,11 @@ const PhrasebookRoute = PhrasebookRouteImport.update({
   path: '/phrasebook',
   getParentRoute: () => rootRouteImport,
 } as any)
+const PrivacyRoute = PrivacyRouteImport.update({
+  id: '/privacy',
+  path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RecommendationsRoute = RecommendationsRouteImport.update({
   id: '/recommendations',
   path: '/recommendations',
@@ -84,6 +91,11 @@ const RecommendationsRoute = RecommendationsRouteImport.update({
 const SummaryRoute = SummaryRouteImport.update({
   id: '/summary',
   path: '/summary',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TermsRoute = TermsRouteImport.update({
+  id: '/terms',
+  path: '/terms',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChecklistProposalsIdRoute = ChecklistProposalsIdRouteImport.update({
@@ -181,8 +193,10 @@ export interface FileRoutesByFullPath {
   '/itinerary': typeof ItineraryRouteWithChildren
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
+  '/privacy': typeof PrivacyRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
+  '/terms': typeof TermsRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -208,8 +222,10 @@ export interface FileRoutesByTo {
   '/documents': typeof DocumentsRoute
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
+  '/privacy': typeof PrivacyRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
+  '/terms': typeof TermsRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -237,8 +253,10 @@ export interface FileRoutesById {
   '/itinerary': typeof ItineraryRouteWithChildren
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
+  '/privacy': typeof PrivacyRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
+  '/terms': typeof TermsRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -267,8 +285,10 @@ export interface FileRouteTypes {
     | '/itinerary'
     | '/onboarding'
     | '/phrasebook'
+    | '/privacy'
     | '/recommendations'
     | '/summary'
+    | '/terms'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -294,8 +314,10 @@ export interface FileRouteTypes {
     | '/documents'
     | '/onboarding'
     | '/phrasebook'
+    | '/privacy'
     | '/recommendations'
     | '/summary'
+    | '/terms'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -322,8 +344,10 @@ export interface FileRouteTypes {
     | '/itinerary'
     | '/onboarding'
     | '/phrasebook'
+    | '/privacy'
     | '/recommendations'
     | '/summary'
+    | '/terms'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -351,8 +375,10 @@ export interface RootRouteChildren {
   ItineraryRoute: typeof ItineraryRouteWithChildren
   OnboardingRoute: typeof OnboardingRoute
   PhrasebookRoute: typeof PhrasebookRoute
+  PrivacyRoute: typeof PrivacyRoute
   RecommendationsRoute: typeof RecommendationsRoute
   SummaryRoute: typeof SummaryRoute
+  TermsRoute: typeof TermsRoute
   ChecklistProposalsIdRoute: typeof ChecklistProposalsIdRoute
   DayProposalsIdRoute: typeof DayProposalsIdRoute
   DocumentProposalsIdRoute: typeof DocumentProposalsIdRoute
@@ -427,6 +453,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof PhrasebookRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/privacy': {
+      id: '/privacy'
+      path: '/privacy'
+      fullPath: '/privacy'
+      preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/recommendations': {
       id: '/recommendations'
       path: '/recommendations'
@@ -439,6 +472,13 @@ declare module '@tanstack/react-router' {
       path: '/summary'
       fullPath: '/summary'
       preLoaderRoute: typeof SummaryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/terms': {
+      id: '/terms'
+      path: '/terms'
+      fullPath: '/terms'
+      preLoaderRoute: typeof TermsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/checklist-proposals/$id': {
@@ -579,8 +619,10 @@ const rootRouteChildren: RootRouteChildren = {
   ItineraryRoute: ItineraryRouteWithChildren,
   OnboardingRoute: OnboardingRoute,
   PhrasebookRoute: PhrasebookRoute,
+  PrivacyRoute: PrivacyRoute,
   RecommendationsRoute: RecommendationsRoute,
   SummaryRoute: SummaryRoute,
+  TermsRoute: TermsRoute,
   ChecklistProposalsIdRoute: ChecklistProposalsIdRoute,
   DayProposalsIdRoute: DayProposalsIdRoute,
   DocumentProposalsIdRoute: DocumentProposalsIdRoute,
