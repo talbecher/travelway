@@ -36,6 +36,7 @@ import { startOfflinePersistence } from "@/lib/offline-persist";
 import { isGateExemptPath } from "@/lib/legal";
 import { readPendingJoin } from "@/lib/pending-join";
 import { LegalLinks } from "@/components/LegalLinks";
+import { FeedbackLink } from "@/components/FeedbackLink";
 
 const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(!t){localStorage.setItem('theme','light');t='light';}if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();`;
 
@@ -361,6 +362,7 @@ function SwitchTripButton() {
           גישת AI לקריאת הטיול
         </Link>
         <LegalLinks className="mt-3 block text-center text-xs text-muted-foreground" />
+        <div className="text-center text-muted-foreground"><FeedbackLink /></div>
         <div className="mt-3 border-t border-border pt-2">
           <button
             type="button"
