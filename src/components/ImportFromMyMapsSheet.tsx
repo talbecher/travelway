@@ -186,7 +186,7 @@ export function ImportFromMyMapsSheet({
             <input
               value={city}
               onChange={(e) => setCity(e.target.value)}
-              placeholder="לדוגמה: Tokyo"
+              placeholder="לדוגמה: Rome"
               className="w-full h-10 rounded-lg border border-border bg-background px-3 text-sm"
               dir="ltr"
             />

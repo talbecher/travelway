@@ -13,7 +13,7 @@ import { DateField } from "@/components/DateField";
 import { ImportChecklistSheet } from "@/components/ImportChecklistSheet";
 import {
   CHECKLIST_CATEGORIES,
-  CHECKLIST_TEMPLATES,
+  templateItemsFor,
   TEMPLATE_CATEGORIES,
   CHECKLIST_PRIORITIES,
   PRIORITY_LABEL,
@@ -24,6 +24,7 @@ import {
 } from "@/lib/checklist-templates";
 import { sortChecklistTasks, sortChecklistByPriority, taskUrgency } from "@/lib/checklist-sort";
 import { todayLocal } from "@/lib/format";
+import { useTrip } from "@/hooks/use-trip";
 import {
   celebrate,
   useAddChecklistItem,
@@ -159,6 +160,8 @@ function HighPriorityBadge() {
 
 function Onboarding({ onSkip, onImport }: { onSkip: () => void; onImport: () => void }) {
   const bulkAdd = useBulkAddItems();
+  const { data: trip } = useTrip();
+  const destination = trip?.destination_country ?? null;
   const [selected, setSelected] = useState<string[]>(TEMPLATE_CATEGORIES.map((c) => c.id));
 
   function toggle(id: string) {
@@ -168,7 +171,7 @@ function Onboarding({ onSkip, onImport }: { onSkip: () => void; onImport: () => 
   function create() {
     if (!assertOnline()) return;
     const items = TEMPLATE_CATEGORIES.filter((c) => selected.includes(c.id)).flatMap((c) =>
-      (CHECKLIST_TEMPLATES[c.id] ?? []).map((t, i) => ({
+      templateItemsFor(c.id, destination).map((t, i) => ({
         title: t.title,
         category: c.id,
         priority: t.priority,
@@ -211,7 +214,7 @@ function Onboarding({ onSkip, onImport }: { onSkip: () => void; onImport: () => 
               <span className="text-lg">{c.emoji}</span>
               <span className="flex-1 text-sm font-medium">{c.label}</span>
               <span className="text-xs text-muted-foreground">
-                {(CHECKLIST_TEMPLATES[c.id] ?? []).length} משימות
+                {templateItemsFor(c.id, destination).length} משימות
               </span>
             </button>
           );
