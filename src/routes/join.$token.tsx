@@ -6,6 +6,7 @@ import { setActiveTripId } from "@/lib/constants";
 import { useAuth } from "@/hooks/use-auth";
 import { SignInScreen } from "@/components/SignInScreen";
 import { toast } from "sonner";
+import { clearPendingJoin, savePendingJoin } from "@/lib/pending-join";
 
 export const Route = createFileRoute("/join/$token")({
   component: JoinRoute,
@@ -19,11 +20,17 @@ function JoinRoute() {
   const [status, setStatus] = useState<"idle" | "joining" | "error">("idle");
   const [error, setError] = useState<string>("");
 
+  // Signed out: remember the link, sign-in leaves the page and returns to "/".
+  useEffect(() => {
+    if (!loading && !user) savePendingJoin(token);
+  }, [loading, user, token]);
+
   useEffect(() => {
     if (loading || !user || status !== "idle") return;
     setStatus("joining");
     (async () => {
       const { data, error: rpcErr } = await supabase.rpc("claim_share", { _token: token });
+      clearPendingJoin(); // used or failed: never joins twice or loops
       if (rpcErr || !data) {
         setError(rpcErr?.message ?? "קישור לא תקין");
         setStatus("error");
