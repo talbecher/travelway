@@ -31,3 +31,8 @@ export function splitNavigable<T extends StopKindInput>(entries: readonly T[]): 
   for (const entry of entries) (isNavigable(entry) ? stops : asides).push(entry);
   return { stops, asides };
 }
+
+/** A place-type stop (attraction, food, lodging) with nothing to navigate to: the day screen's "חסר מיקום" badge. */
+export function missingLocation(entry: StopKindInput & { entry_type: string }): boolean {
+  return requiresLocation(entry.entry_type) && !isNavigable(entry);
+}
