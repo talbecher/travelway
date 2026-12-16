@@ -33,7 +33,8 @@ import { getActiveTripId } from "@/lib/constants";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { registerServiceWorker } from "@/lib/register-sw";
 import { startOfflinePersistence } from "@/lib/offline-persist";
-import { isPublicLegalPath } from "@/lib/legal";
+import { isGateExemptPath } from "@/lib/legal";
+import { readPendingJoin } from "@/lib/pending-join";
 import { LegalLinks } from "@/components/LegalLinks";
 
 const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(!t){localStorage.setItem('theme','light');t='light';}if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();`;
@@ -145,8 +146,9 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
-  // /privacy and /terms open without signing in: no AuthGate, no app shell.
-  const publicLegal = useRouterState({ select: (s) => isPublicLegalPath(s.location.pathname) });
+  // /privacy, /terms and /join/<token> render without AuthGate and the app shell
+  // (the legal pages open signed out; JoinRoute does its own sign-in and join).
+  const publicLegal = useRouterState({ select: (s) => isGateExemptPath(s.location.pathname) });
 
   useEffect(() => {
     registerServiceWorker();
@@ -156,6 +158,7 @@ function RootComponent() {
   return (
     <QueryClientProvider client={queryClient}>
       <AuthListener />
+      <PendingJoinRedirect />
       <OfflineBanner />
       {publicLegal ? (
         <Outlet />
@@ -238,6 +241,22 @@ function TripSettingsLink() {
       <Settings size={20} />
     </Link>
   );
+}
+
+/**
+ * Google sign-in returns to "/", not to the invitation link: when a link was opened signed out,
+ * its token was saved, so a signed-in user outside the exempt pages continues to /join/<token>.
+ */
+function PendingJoinRedirect() {
+  const { user } = useAuth();
+  const router = useRouter();
+  const exempt = useRouterState({ select: (s) => isGateExemptPath(s.location.pathname) });
+  useEffect(() => {
+    if (!user || exempt) return;
+    const token = readPendingJoin();
+    if (token) void router.navigate({ to: "/join/$token", params: { token } });
+  }, [user, exempt, router]);
+  return null;
 }
 
 function AuthListener() {
