@@ -47,6 +47,7 @@ import { WeatherIcon } from "@/components/WeatherIcon";
 import { DateField } from "@/components/DateField";
 import { HotelForm, type Hotel } from "@/components/HotelForm";
 import { formHasLocation, locationSaveRule, storedHadLocation } from "@/lib/entry-location-rule";
+import { missingLocation } from "@/lib/stop-kind";
 import { syncHotelToItinerary } from "@/lib/hotels";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
@@ -1668,6 +1669,8 @@ function DayDetail() {
                           setRef={(el) => { cardRefs.current[e.id] = el; }}
                           onOpenDetails={() => setDetailsFor(e)}
                           onEdit={() => setEditEntry(e)}
+                          missingLocation={missingLocation(e)}
+                          onUpdateLocation={() => setEditLocationEntry(e)}
                           recById={recById}
                         />
 
@@ -2270,6 +2273,7 @@ function SegmentOptions({
 
 function SortableEntry({
   entry, pinIndex, sequenceNumber, highlighted, isCurrent, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
+  missingLocation: noLocation, onUpdateLocation,
 }: {
   entry: EntryRow;
   isLast?: boolean;
@@ -2282,6 +2286,9 @@ function SortableEntry({
   setRef: (el: HTMLDivElement | null) => void;
   onOpenDetails: () => void;
   onEdit: () => void;
+  /** An attraction / food / lodging stop with no location: shows "חסר מיקום", which opens "עדכן מיקום". */
+  missingLocation?: boolean;
+  onUpdateLocation?: () => void;
   sortMode?: boolean;
   hintHandle?: boolean;
   recById?: Record<string, { status: string; rating: number | null }>;
@@ -2422,6 +2429,17 @@ function SortableEntry({
                   <span aria-hidden>·</span>
                   <span className="min-w-0 truncate"><bdi>{entry.location_name}</bdi></span>
                 </>
+              )}
+              {noLocation && onUpdateLocation && (
+                <button
+                  type="button"
+                  data-testid="stop-missing-location"
+                  onClick={(ev) => { ev.stopPropagation(); onUpdateLocation(); }}
+                  onKeyDown={(ev) => ev.stopPropagation()}
+                  className="shrink-0 min-h-6 h-auto px-2 rounded-full border border-[color:var(--accent)]/40 bg-[color:var(--accent)]/10 text-[11px] font-medium text-[color:var(--accent)] inline-flex items-center gap-1"
+                >
+                  <MapIcon size={11} aria-hidden /> חסר מיקום
+                </button>
               )}
             </div>
 

@@ -1,6 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { isNavigable, requiresLocation, splitNavigable } from "./stop-kind";
+import { isNavigable, missingLocation, requiresLocation, splitNavigable } from "./stop-kind";
 
 describe("isNavigable", () => {
   test("own coordinates", () => {
@@ -40,5 +40,22 @@ describe("splitNavigable", () => {
     const out = splitNavigable([n, a, m, b]);
     expect(out.stops.map((s) => s.id)).toEqual(["a", "b"]);
     expect(out.asides.map((s) => s.id)).toEqual(["n", "m"]);
+  });
+});
+
+describe("missingLocation", () => {
+  test("a place type without a location is missing one", () => {
+    for (const entry_type of ["attraction", "food", "hotel_checkin"]) {
+      expect(missingLocation({ entry_type })).toBe(true);
+      expect(missingLocation({ entry_type, location_name: "Shinjuku" })).toBe(true);
+    }
+  });
+  test("own point, saved link or linked location is not missing", () => {
+    expect(missingLocation({ entry_type: "food", latitude: 1, longitude: 2 })).toBe(false);
+    expect(missingLocation({ entry_type: "food", google_maps_url: "https://maps.app.goo.gl/x" })).toBe(false);
+    expect(missingLocation({ entry_type: "hotel_checkin", linked_location: { latitude: 35.6, longitude: 139.7 } })).toBe(false);
+  });
+  test("notes, transport and flights are never flagged", () => {
+    for (const entry_type of ["note", "transport", "flight"]) expect(missingLocation({ entry_type })).toBe(false);
   });
 });
