@@ -1,6 +1,7 @@
 import { supabase } from "@/integrations/supabase/client";
 import { formatMoney } from "@/lib/currency";
 import { hebDateLong } from "@/lib/format";
+import { isJapanTrip } from "@/lib/trip-country";
 
 export type ExportStats = {
   totalDays: number;
@@ -78,9 +79,9 @@ function recommendationsExampleLines(): string[] {
   return [
     '  "recommendations": [',
     "    {",
-    '      "name": "Ichiran Ramen Shibuya",',
+    '      "name": "Name of the place",',
     '      "type": "food",',
-    '      "city": "Tokyo",',
+    '      "city": "City name in English",',
     '      "notes": "למה מומלץ, מחיר משוער, כמה זמן",',
     '      "booking_deadline": "2026-10-01",',
     '      "booking_time": "10:00",',
@@ -115,7 +116,7 @@ function formatSection(
   lines.push('          "title": "שם הפעילות בעברית",');
   lines.push('          "entry_type": "attraction",');
   lines.push('          "time_of_day": "09:00",');
-  lines.push('          "location_name": "Kiyomizu-dera, Kyoto",');
+  lines.push('          "location_name": "Name of the place, City",');
   lines.push('          "description": "למה כדאי / טיפ קצר",');
   lines.push('          "icon_emoji": "⛩"');
   lines.push("        }");
@@ -349,7 +350,11 @@ export async function generateAIPrompt(tripId: string, baseCurrency: string): Pr
   lines.push("💴 3. חיסכון בכסף ובזמן");
   lines.push("- איפה אוטובוס לילה עדיף על רכבת יקרה?");
   lines.push("- האם יש אטרקציות שניתן לשלב בכרטיס אחד?");
-  lines.push("- לפי המסלול — האם JR Pass משתלם? (רכבת יפן: בדוק לפי הנסיעות שתוכננו)");
+  if (isJapanTrip(trip.destination_country)) {
+    lines.push("- לפי המסלול — האם JR Pass משתלם? (רכבת יפן: בדוק לפי הנסיעות שתוכננו)");
+  } else {
+    lines.push("- האם יש כרטיס או פס תחבורה משולב (לעיר, לאזור או למדינה) שמשתלם לפי הנסיעות שתוכננו?");
+  }
   lines.push("- ימי הגעה/עזיבה — האם מנוצלים טוב או שיש שעות \"מתות\"?");
   lines.push("");
   lines.push("😮‍💨 4. איזון אנרגיה");
@@ -370,7 +375,7 @@ export async function generateAIPrompt(tripId: string, baseCurrency: string): Pr
   lines.push("לכל יום ריק, אנא הצע 3-4 פעילויות מומלצות לפי העיר שאני אהיה בה:");
   lines.push("- שם המקום");
   lines.push("- מדוע הוא מומלץ (ייחודיות, מיקום, חוויה)");
-  lines.push("- מחיר משוער (חינם / ¥ / ¥¥ / ¥¥¥)");
+  lines.push("- מחיר משוער (חינם / זול / בינוני / יקר)");
   lines.push("- כמה זמן לתכנן (שעה / חצי יום / יום שלם)");
   lines.push("");
   lines.push("לימים עם פחות מ-2 פעילויות, הצע פעילויות שמשלימות את מה שכבר תוכנן —");

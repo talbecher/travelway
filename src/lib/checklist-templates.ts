@@ -1,3 +1,5 @@
+import { tripCountryCode } from "@/lib/trip-country";
+
 export type ChecklistPriority = "high" | "normal" | "low";
 
 export const CHECKLIST_PRIORITIES: ChecklistPriority[] = ["high", "normal", "low"];
@@ -43,7 +45,8 @@ export function categoryMeta(id: string): ChecklistCategory {
   return CATEGORY_BY_ID[id] ?? { id, label: "אחר", emoji: "📝" };
 }
 
-export type TemplateItem = { title: string; priority: ChecklistPriority };
+/** `countries`: ISO codes the item is offered for; no list means every trip. */
+export type TemplateItem = { title: string; priority: ChecklistPriority; countries?: string[] };
 
 export const CHECKLIST_TEMPLATES: Record<string, TemplateItem[]> = {
   documents: [
@@ -63,7 +66,7 @@ export const CHECKLIST_TEMPLATES: Record<string, TemplateItem[]> = {
     { title: "כרטיסי טיסה מודפסים/שמורים", priority: "high" },
     { title: "אישורי מלון", priority: "high" },
     { title: "כרטיסים לאטרקציות שהוזמנו מראש", priority: "normal" },
-    { title: "JR Pass (אם רלוונטי)", priority: "normal" },
+    { title: "JR Pass (אם רלוונטי)", priority: "normal", countries: ["JP"] },
     { title: "הסעה לשדה התעופה", priority: "normal" },
   ],
   health: [
@@ -98,3 +101,11 @@ export const CHECKLIST_TEMPLATES: Record<string, TemplateItem[]> = {
 export const TEMPLATE_CATEGORIES = CHECKLIST_CATEGORIES.filter(
   (c) => (CHECKLIST_TEMPLATES[c.id]?.length ?? 0) > 0,
 );
+
+/** Template items of a category for this trip's destination (country-specific items only where they apply). */
+export function templateItemsFor(categoryId: string, destination: string | null | undefined): TemplateItem[] {
+  const code = tripCountryCode(destination);
+  return (CHECKLIST_TEMPLATES[categoryId] ?? []).filter(
+    (t) => !t.countries || (code !== null && t.countries.includes(code)),
+  );
+}

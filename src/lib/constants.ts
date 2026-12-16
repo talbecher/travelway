@@ -29,15 +29,6 @@ export function clearActiveTripId() {
   if (had) window.dispatchEvent(new CustomEvent(ACTIVE_TRIP_EVENT, { detail: null }));
 }
 
-export const CITIES = [
-  "Tokyo",
-  "Kanazawa",
-  "Kyoto",
-  "Hiroshima",
-  "Miyajima",
-  "Osaka",
-] as const;
-
 export const CATEGORY_LABELS: Record<string, string> = {
   food: "אוכל",
   attraction: "אטרקציה",

@@ -35,3 +35,17 @@ export function tripCountryCode(destination: string | null | undefined): string 
   if (match) return match.code;
   return ALIASES[first] ?? ALIASES[lower] ?? null;
 }
+
+/** Legacy free-text values (a city instead of the country) that older Japan trips may still hold. */
+const JAPAN_WORDS = ["japan", "יפן", "tokyo", "טוקיו", "kyoto", "קיוטו", "osaka", "אוסקה", "hiroshima", "הירושימה", "kanazawa", "קאנאזאווה"];
+
+/**
+ * Japan-only features (Navitime, JR Pass). A recognised country decides; only an unrecognised text
+ * falls back to the old keyword list, so trips saved before the country list keep working.
+ */
+export function isJapanTrip(destination: string | null | undefined): boolean {
+  const code = tripCountryCode(destination);
+  if (code) return code === "JP";
+  const text = (destination ?? "").toLowerCase();
+  return JAPAN_WORDS.some((k) => text.includes(k));
+}

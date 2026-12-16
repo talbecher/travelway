@@ -1,6 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
-import { tripCountryCode } from "./trip-country";
+import { isJapanTrip, tripCountryCode } from "./trip-country";
 
 describe("tripCountryCode", () => {
   test("Japan in every stored spelling, regardless of case and surrounding spaces", () => {
@@ -26,5 +26,17 @@ describe("tripCountryCode", () => {
     expect(tripCountryCode("")).toBeNull();
     expect(tripCountryCode(null)).toBeNull();
     expect(tripCountryCode(undefined)).toBeNull();
+  });
+});
+
+describe("isJapanTrip", () => {
+  test("Japan in every spelling", () => {
+    for (const v of ["יפן", "japan", "Japan", " יפן ", "JP"]) expect(isJapanTrip(v)).toBe(true);
+  });
+  test("legacy city text still counts as Japan", () => {
+    for (const v of ["Tokyo", "קיוטו", "Osaka - Nara"]) expect(isJapanTrip(v)).toBe(true);
+  });
+  test("other countries, unknown or empty are not Japan", () => {
+    for (const v of ["ישראל", "איטליה", "italy", "תאילנד", "ארץ לא ידועה", "", null, undefined]) expect(isJapanTrip(v)).toBe(false);
   });
 });

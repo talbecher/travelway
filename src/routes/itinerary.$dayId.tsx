@@ -57,6 +57,8 @@ import { ChoiceDialog, StopRecLinkRow, StopRecUnlinkedRow, useChoiceDialog, useU
 import { linkedRecNameConflict, stopNamesLinkedRec } from "@/lib/stop-rec-link";
 import { ArrivalSheet } from "@/components/ArrivalSheet";
 import { navitimeUrl, rome2rioUrl } from "@/lib/arrival-options";
+import { isJapanTrip } from "@/lib/trip-country";
+import { TRANSPORT_TYPE_OPTIONS, isTransportType } from "@/lib/transport-types";
 import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { useTodayKey } from "@/hooks/use-today-key";
@@ -199,11 +201,7 @@ function DayDetail() {
   const { data: days = [] } = useDays();
   const { data: trip } = useTrip();
   const { data: locationHotels = [] } = useHotels();
-  const destination = trip?.destination_country?.toLowerCase() ?? "";
-  const isJapan = [
-    "japan", "יפן", "tokyo", "טוקיו", "kyoto", "קיוטו", "osaka", "אוסקה",
-    "hiroshima", "הירושימה", "kanazawa", "קאנאזאווה",
-  ].some((k) => destination.includes(k));
+  const isJapan = isJapanTrip(trip?.destination_country);
   const day = days.find((d) => d.id === dayId);
   const dayIndex = days.findIndex((d) => d.id === dayId);
   const previousDay = dayIndex > 0 ? days[dayIndex - 1] : undefined;
@@ -4307,7 +4305,6 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
   );
 }
 
-const TRANSPORT_TYPES = ["רכבת", "אוטובוס", "מונית", "הליכה", "שינקנסן", "מטרו"];
 
 const TRANSPORT_KEYS = ["סוג", "מוצא", "יעד", "משך", "הערות"];
 function transportDescription(kind: string, from: string, to: string, duration: string, notes: string): string {
@@ -4363,8 +4360,8 @@ function TransportForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps)
       {mut.dialog}
       <div><L>סוג</L>
         <select value={kind} onChange={(e) => setKind(e.target.value)} className={inputCls}>
-          {!TRANSPORT_TYPES.includes(kind) && <option>{kind}</option>}
-          {TRANSPORT_TYPES.map((t) => <option key={t}>{t}</option>)}
+          {!isTransportType(kind) && <option>{kind}</option>}
+          {TRANSPORT_TYPE_OPTIONS.map((o) => <option key={o.value} value={o.value}>{o.label}</option>)}
         </select>
       </div>
       <div className="grid grid-cols-2 gap-2">
