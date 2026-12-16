@@ -162,6 +162,13 @@
       "when": 1797411870638,
       "tag": "0022_apply_0018_0021",
       "breakpoints": true
+    },
+    {
+      "idx": 23,
+      "version": "7",
+      "when": 1797429000000,
+      "tag": "0023_trip_membership",
+      "breakpoints": true
     }
   ]
 }
