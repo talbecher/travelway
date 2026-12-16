@@ -24,6 +24,7 @@ import { DAY_NEARBY_RECS_KM, stopNearbyRecs, type NearbyRecInput } from "@/lib/d
 import { fmtDistance } from "@/lib/geo";
 import { recTypeIcon } from "@/lib/recommendations";
 import { navigationHref } from "@/lib/stop-navigation";
+import { requiresLocation } from "@/lib/stop-kind";
 import { stopDescription } from "@/lib/stop-description";
 import { linkedRecNameConflict } from "@/lib/stop-rec-link";
 import { StopRecLinkRow, StopRecUnlinkedRow, useChoiceDialog, useUnlinkStopRec } from "@/components/StopRecLink";
@@ -166,8 +167,11 @@ export function StopActionsSheet({
         : { kind: "none" },
     [shown, linkedRec, recs, recsLoaded, city],
   );
+  // A manual "ניווט" button: coordinates / saved link when there are, else a search by the place name
+  // — but only for place types. A note, or a journey (transport / flight) without a location, has
+  // nothing to search for.
   const navHref =
-    shown && !isNote
+    shown && !isNote && (point != null || !!shown.google_maps_url || requiresLocation(shown.entry_type))
       ? navigationHref({
           title: shown.location_name?.trim() || shown.title,
           latitude: point?.lat ?? null,

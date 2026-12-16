@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Link } from "@tanstack/react-router";
 import { CalendarDays, ChevronDown, ChevronLeft, Clock, MapPin, Navigation, Route } from "lucide-react";
 import { canNavigate, navigationHref } from "@/lib/stop-navigation";
+import { isNavigable } from "@/lib/stop-kind";
 import type { StoredLocation } from "@/lib/day-location";
 import { stopNavTarget } from "@/lib/home-stop-location";
 import { hhmmOf, remainingStopsLabel, todayCardPlan } from "@/lib/today-stops";
@@ -109,6 +110,23 @@ function EntryRow({ item, emphasized, onTap }: { item: DisplayEntry; emphasized?
   );
 }
 
+/** A non-navigable entry (note, journey or place without a location): small, no navigation. */
+function AsideRow({ entry, onTap }: { entry: ActiveTodayEntry; onTap?: (entryId: string) => void }) {
+  const Body = onTap ? "button" : "div";
+  return (
+    <Body
+      {...(onTap
+        ? { type: "button" as const, onClick: () => onTap(entry.id), "aria-label": `${entry.title} · אפשרויות`, "data-stop-aside": entry.id }
+        : {})}
+      className="flex min-h-8 w-full min-w-0 items-center gap-1.5 rounded-md px-1 text-right text-[12px] text-muted-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+    >
+      <span className="shrink-0" aria-hidden="true">{entry.icon_emoji ?? iconFor(entry.entry_type)}</span>
+      <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+      {entry.time_of_day && <span className="shrink-0 tabular-nums" dir="ltr">{entry.time_of_day.slice(0, 5)}</span>}
+    </Body>
+  );
+}
+
 function SequenceConnector({ directional }: { directional: boolean }) {
   return (
     <div className="relative mr-3.5 h-2.5 w-px bg-border" aria-hidden="true">
@@ -166,13 +184,15 @@ export function ActiveTodayCard({
 
   const currentTime = hhmmOf(clock);
   // One computation (today-stops) decides the shown rows, the emphasized next stop and the "ועוד" count.
-  const plan = useMemo(() => todayCardPlan(entries, currentTime), [entries, currentTime]);
+  // Only navigable stops are rows / the emphasized next one; notes and entries without a location
+  // come back as small "גם בשעה זו" lines.
+  const plan = useMemo(() => todayCardPlan(entries, currentTime, isNavigable), [entries, currentTime]);
   const reachedEntry = plan.reached != null ? plan.ordered[plan.reached] : null;
   const nextEntry = plan.next != null ? plan.ordered[plan.next] : null;
   const hasTimes = plan.reached != null || plan.next != null;
   const navigationTarget = hasTimes
     ? nextEntry ?? reachedEntry
-    : plan.ordered.find((entry) => canNavigate(navTarget(entry))) ?? null;
+    : plan.rows[0]?.entry ?? null;
 
   if (entries.length === 0) {
     return (
@@ -190,6 +210,7 @@ export function ActiveTodayCard({
 
   const displayed: DisplayEntry[] = plan.rows.map((row) => ({ entry: row.entry, originalIndex: row.position, label: row.label }));
   const remainingLabel = remainingStopsLabel(plan.remainingAfter);
+  const hasAsides = plan.asides.length > 0;
 
   return (
     <CardShell>
@@ -203,8 +224,18 @@ export function ActiveTodayCard({
             </div>
           );
         })}
+        {displayed.length === 0 && (
+          <p className="text-[13px] text-muted-foreground">אין היום תחנות עם מיקום לניווט.</p>
+        )}
         {remainingLabel && <p className="mr-9 mt-1 text-[11px] text-muted-foreground">{remainingLabel}</p>}
       </div>
+      {hasAsides && (
+        <div className="space-y-0.5 border-t border-border pt-2" data-testid="home-asides">
+          <p className="text-[11px] font-medium text-muted-foreground">{displayed.length > 0 ? "גם בשעה זו" : "בתכנון להיום"}</p>
+          {plan.asides.map(({ entry }) => <AsideRow key={entry.id} entry={entry} onTap={onStopTap} />)}
+          {plan.asidesMore > 0 && <p className="px-1 text-[11px] text-muted-foreground">ועוד {plan.asidesMore} בהמשך</p>}
+        </div>
+      )}
       <Link to="/itinerary/$dayId" params={{ dayId }} className="flex min-h-11 w-full items-center justify-center rounded-lg bg-[color:var(--accent)] px-4 font-semibold text-[color:var(--accent-foreground)]">פתחו את היום</Link>
       {navigationTarget && <a href={navigationHref(navTarget(navigationTarget))} target="_blank" rel="noreferrer" className="flex min-h-11 items-center justify-center gap-1.5 text-[13px] font-medium text-[color:var(--accent)]"><Navigation size={15} /> ניווט אל {navigationTarget.title}</a>}
     </CardShell>

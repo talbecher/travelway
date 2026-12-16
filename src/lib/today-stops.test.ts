@@ -1,5 +1,6 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
+import { isNavigable as isNavigableEntry } from "./stop-kind";
 import { remainingStopsLabel, todayCardPlan, todayCurrentStopId, todayStopsTimeline } from "./today-stops";
 
 const e = (id: string, display_order: number, time_of_day: string | null = null) => ({
@@ -147,5 +148,99 @@ describe("todayCurrentStopId (day screen scroll target)", () => {
   });
   test("matches the home card's current row", () => {
     expect(todayCardPlan(list, "13:00").rows[0].entry.id).toBe(todayCurrentStopId(list, "13:00"));
+  });
+});
+
+describe("todayCardPlan with navigable stops only (isNav)", () => {
+  // `loc` marks an entry as navigable; everything else is a note / journey / place without a location.
+  const p = (id: string, display_order: number, time_of_day: string | null = null, loc = false) => ({
+    id, display_order, time_of_day, loc,
+  });
+  const isNav = (x: { loc: boolean }) => x.loc;
+  const ids = (rows: { entry: { id: string } }[]) => rows.map((r) => r.entry.id);
+  const plan = (list: ReturnType<typeof p>[], now: string) => todayCardPlan(list, now, isNav);
+
+  test("1. a timed note before a located stop: the stop is next, the note is a side line", () => {
+    const out = plan([p("note", 0, "10:00"), p("temple", 1, "11:00", true)], "09:00");
+    expect(ids(out.rows)).toEqual(["temple"]);
+    expect(out.rows[0].next).toBe(true);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["note"]);
+  });
+
+  test("2. a transport without a location between two stops is never a row", () => {
+    const out = plan([p("a", 0, "09:00", true), p("train", 1, "10:00"), p("b", 2, "12:00", true)], "09:30");
+    expect(ids(out.rows)).toEqual(["a", "b"]);
+    expect(out.next).toBe(2);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["train"]);
+  });
+
+  test("3. a transport with a location is an ordinary stop", () => {
+    const out = plan([p("a", 0, "09:00", true), p("train", 1, "10:00", true), p("b", 2, "12:00", true)], "09:30");
+    expect(ids(out.rows)).toEqual(["a", "train"]);
+    expect(out.asides).toEqual([]);
+  });
+
+  test("4. no navigable times: the first three located stops, notes aside", () => {
+    const out = plan(
+      [p("n1", 0), p("a", 1, null, true), p("b", 2, null, true), p("n2", 3, "08:00"), p("c", 4, null, true), p("d", 5, null, true)],
+      "10:00",
+    );
+    expect(ids(out.rows)).toEqual(["a", "b", "c"]);
+    expect(out.remainingAfter).toBe(1);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["n1", "n2"]);
+  });
+
+  test("5. a day of notes only: no next, no navigation anchor, notes are shown", () => {
+    const out = plan([p("n1", 0, "09:00"), p("n2", 1), p("n3", 2, "14:00")], "10:00");
+    expect(out.rows).toEqual([]);
+    expect(out.reached).toBeNull();
+    expect(out.next).toBeNull();
+    expect(out.remainingAfter).toBe(0);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["n1", "n2", "n3"]);
+  });
+
+  test("6. a legacy place without a location is not chosen, but stays in the full list", () => {
+    const list = [p("old", 0, "09:00"), p("b", 1, "12:00", true)];
+    const out = plan(list, "08:00");
+    expect(ids(out.rows)).toEqual(["b"]);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["old"]);
+    expect(todayStopsTimeline(list, "08:00").map((s) => s.entry.id)).toEqual(["old", "b"]);
+  });
+
+  test("7. a stop that gets its location from a linked recommendation counts as navigable", () => {
+    const linked = { id: "cafe", display_order: 0, time_of_day: "09:00", linked_location: { latitude: 35.6, longitude: 139.7 } };
+    const out = todayCardPlan([linked, p("n", 1, "08:30")], "08:00", isNavigableEntry);
+    expect(ids(out.rows)).toEqual(["cafe"]);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["n"]);
+  });
+
+  test("8. same time for a note and a stop: the stop is next, the note is aside", () => {
+    const out = plan([p("note", 0, "12:00"), p("lunch", 1, "12:00", true)], "11:00");
+    expect(ids(out.rows)).toEqual(["lunch"]);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["note"]);
+  });
+
+  test("9. a saved Maps link without coordinates is navigable", () => {
+    const linkOnly = { id: "x", display_order: 0, time_of_day: "09:00", google_maps_url: "https://maps.app.goo.gl/abc" };
+    const out = todayCardPlan([linkOnly, p("n", 1, "08:30")], "08:00", isNavigableEntry);
+    expect(ids(out.rows)).toEqual(["x"]);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["n"]);
+  });
+
+  test("side lines are limited to the window around the shown stops and capped", () => {
+    const list = [
+      p("early", 0, "07:00"), p("a", 1, "09:00", true), p("n1", 2, "10:00"), p("n2", 3), p("n3", 4, "10:30"),
+      p("n4", 5, "10:45"), p("b", 6, "11:00", true), p("late", 7, "15:00"),
+    ];
+    const out = plan(list, "09:30");
+    expect(ids(out.rows)).toEqual(["a", "b"]);
+    expect(out.asides.map((a) => a.entry.id)).toEqual(["n1", "n2", "n3"]);
+    expect(out.asidesMore).toBe(1);
+  });
+
+  test("without isNav every entry is a stop (previous behaviour)", () => {
+    const out = todayCardPlan([p("a", 0, "09:00"), p("b", 1, "12:00")], "10:00");
+    expect(ids(out.rows)).toEqual(["a", "b"]);
+    expect(out.asides).toEqual([]);
   });
 });
