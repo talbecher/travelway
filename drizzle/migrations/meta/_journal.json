@@ -169,6 +169,13 @@
       "when": 1797429000000,
       "tag": "0023_trip_membership",
       "breakpoints": true
+    },
+    {
+      "idx": 24,
+      "version": "7",
+      "when": 1797429438510,
+      "tag": "0024_run_pending_trip_membership",
+      "breakpoints": true
     }
   ]
 }

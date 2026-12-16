@@ -1625,6 +1625,7 @@ export type Database = {
           recommendation_id: string
         }[]
       }
+      leave_trip: { Args: { _trip_id: string }; Returns: undefined }
       mark_recommendation_booked: {
         Args: {
           _booking_note: string
@@ -1643,6 +1644,10 @@ export type Database = {
       reject_day_proposal: { Args: { _id: string }; Returns: Json }
       reject_document_proposal: { Args: { _id: string }; Returns: Json }
       reject_item_proposal: { Args: { _id: string }; Returns: Json }
+      remove_trip_member: {
+        Args: { _trip_id: string; _user_id: string }
+        Returns: undefined
+      }
       replace_day_entries: {
         Args: {
           _day_id: string
