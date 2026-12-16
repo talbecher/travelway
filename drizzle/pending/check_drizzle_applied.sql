@@ -72,6 +72,9 @@ SELECT name, applied FROM (VALUES
   (21, '0021_google_api_usage',
        EXISTS (SELECT 1 FROM t WHERE relname = 'google_api_usage')
        AND EXISTS (SELECT 1 FROM f WHERE proname = 'consume_google_quota')),
+  (23, '0023_trip_membership',
+       EXISTS (SELECT 1 FROM f WHERE proname = 'leave_trip' AND pronargs = 1)
+       AND EXISTS (SELECT 1 FROM f WHERE proname = 'remove_trip_member' AND pronargs = 2)),
   (99, 'prerequisite: storage bucket trip-files (0004-0006, 0019)',
        EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'trip-files'))
 ) AS v(ord, name, applied)
