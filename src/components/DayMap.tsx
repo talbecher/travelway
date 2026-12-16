@@ -9,6 +9,8 @@ import { Maximize2, X } from "lucide-react";
 import { TYPE_PIN_COLOR } from "@/lib/coords";
 import { GeoErrorBubble, LocateButton, userLocationIcon, type UserPos } from "@/components/map-user-location";
 import { autoLocateIfGranted } from "@/lib/geo-permission";
+import { useTrip } from "@/hooks/use-trip";
+import { tripMapView } from "@/lib/destination-profile";
 
 export type MapStop = {
   id: string;
@@ -601,6 +603,8 @@ export default function DayMap({
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
+  const { data: tripForView } = useTrip();
+  const emptyView = tripMapView(tripForView?.destination_country);
   const [clusterIds, setClusterIds] = useState<string[] | null>(null);
   const [geoError, setGeoError] = useState(false);
   useEffect(() => {
@@ -630,7 +634,7 @@ export default function DayMap({
     ? [validStops[0].lat, validStops[0].lng]
     : nearbyAnchor
       ? [nearbyAnchor.lat, nearbyAnchor.lng]
-      : [35.6812, 139.7671];
+      : [emptyView.center.lat, emptyView.center.lng];
   const showAnchor = !!nearby && !!nearbyAnchor && validStops.length === 0;
   const selectedNearby = nearby?.find((r) => r.id === selectedNearbyId) ?? null;
 
@@ -704,7 +708,7 @@ export default function DayMap({
       <style>{MAP_STYLE}</style>
       <MapContainer
         center={center}
-        zoom={validStops.length === 1 ? 15 : 13}
+        zoom={validStops.length === 1 ? 15 : validStops.length === 0 && !nearbyAnchor ? emptyView.zoom : 13}
         scrollWheelZoom
         zoomControl={false}
         maxZoom={19}

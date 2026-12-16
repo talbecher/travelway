@@ -1,13 +1,18 @@
 import { useEffect, useState } from "react";
-import { dateKeyInTimeZone, TRIP_TIME_ZONE } from "@/lib/documents-by-date";
+import { dateKeyInTimeZone } from "@/lib/documents-by-date";
+import { tripTimeZone } from "@/lib/destination-profile";
+import { useTrip } from "@/hooks/use-trip";
 
 const CHECK_MS = 60_000;
 
 /**
- * Today's date (YYYY-MM-DD) on the trip's clock (Asia/Tokyo), not the device's or UTC.
- * Re-checked every minute and when the page becomes visible, so it rolls over at Tokyo midnight.
+ * Today's date (YYYY-MM-DD) on the trip's clock: the time zone of the trip's country when it has
+ * exactly one (Japan: Asia/Tokyo, Italy: Europe/Rome), else the device's zone. Not UTC.
+ * Re-checked every minute and when the page becomes visible, so it rolls over at the trip's midnight.
  */
-export function useTripTodayKey(timeZone: string = TRIP_TIME_ZONE): string {
+export function useTripTodayKey(): string {
+  const { data: trip } = useTrip();
+  const timeZone = tripTimeZone(trip?.destination_country);
   const [key, setKey] = useState(() => dateKeyInTimeZone(new Date(), timeZone));
   useEffect(() => {
     const check = () => setKey(dateKeyInTimeZone(new Date(), timeZone));

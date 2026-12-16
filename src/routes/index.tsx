@@ -577,7 +577,7 @@ function Home() {
   const isOnline = useOnline();
   // Changes at local midnight (minute tick + visibilitychange) so the memos below roll over to the new day.
   const todayKey = useTodayKey();
-  // Trip-clock (Asia/Tokyo) date for "today's tickets"; documents are dated on the trip's calendar.
+  // Trip-clock date (the trip country's zone, else the device's) for "today's tickets"; documents are dated on the trip's calendar.
   const tripTodayKey = useTripTodayKey();
   const [hayinuOpen, setHayinuOpen] = useState(false);
   // Today's stop whose actions sheet is open (home "היום שלכם" card / "כל תחנות היום" rows).

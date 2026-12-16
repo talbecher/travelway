@@ -7,20 +7,23 @@ import {
   documentsOnDate,
   filterDateKey,
   filterDocumentsByDate,
-  TRIP_TIME_ZONE,
 } from "./documents-by-date";
 
 const doc = (id, valid_date) => ({ id, valid_date });
 
 describe("dateKeyInTimeZone", () => {
-  test("uses Asia/Tokyo, not UTC", () => {
-    expect(TRIP_TIME_ZONE).toBe("Asia/Tokyo");
+  test("uses the given zone, not UTC", () => {
     // 2026-11-28 20:30 UTC = 2026-11-29 05:30 in Tokyo.
-    expect(dateKeyInTimeZone(new Date("2026-11-28T20:30:00Z"))).toBe("2026-11-29");
+    expect(dateKeyInTimeZone(new Date("2026-11-28T20:30:00Z"), "Asia/Tokyo")).toBe("2026-11-29");
     // 2026-11-28 14:59 UTC = 23:59 in Tokyo, still the 28th.
-    expect(dateKeyInTimeZone(new Date("2026-11-28T14:59:00Z"))).toBe("2026-11-28");
+    expect(dateKeyInTimeZone(new Date("2026-11-28T14:59:00Z"), "Asia/Tokyo")).toBe("2026-11-28");
     // 15:00 UTC = Tokyo midnight → the 29th.
-    expect(dateKeyInTimeZone(new Date("2026-11-28T15:00:00Z"))).toBe("2026-11-29");
+    expect(dateKeyInTimeZone(new Date("2026-11-28T15:00:00Z"), "Asia/Tokyo")).toBe("2026-11-29");
+  });
+  test("no zone (several zones / unknown country): the device's own zone, never Tokyo", () => {
+    const now = new Date("2026-11-28T20:30:00Z");
+    expect(dateKeyInTimeZone(now, null)).toBe(dateKeyInTimeZone(now, Intl.DateTimeFormat().resolvedOptions().timeZone));
+    expect(dateKeyInTimeZone(now)).toBe(dateKeyInTimeZone(now, null));
   });
   test("other zones when asked", () => {
     expect(dateKeyInTimeZone(new Date("2026-11-28T20:30:00Z"), "UTC")).toBe("2026-11-28");
