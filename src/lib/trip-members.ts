@@ -1,6 +1,7 @@
 /**
- * Members of a trip, as the settings card shows them. The app reads no emails or names: the owner
- * is "בעל הטיול", the others are numbered in joining order (the order of shared_user_ids, which
+ * Members of a trip, as the settings card shows them. The name comes from get_trip_members (the
+ * Google account's name, nothing else: no email, no picture). Without a name the owner is
+ * "בעל הטיול" and the others are numbered in joining order (the order of shared_user_ids, which
  * claim_share appends to) with the last four characters of their id, so two people stay
  * distinguishable after a removal renumbers the list. Pure, no React.
  */
@@ -17,7 +18,7 @@ export type TripMember = {
 };
 
 export type TripMemberList = {
-  owner: { id: string; isMe: boolean } | null;
+  owner: { id: string; isMe: boolean; label: string } | null;
   members: TripMember[];
 };
 
@@ -25,7 +26,35 @@ export function idSuffix(id: string): string {
   return id.replace(/-/g, "").slice(-4);
 }
 
-export function buildMemberList(trip: TripMembersInput, myId: string | null | undefined): TripMemberList {
+export const MAX_DISPLAY_NAME = 80;
+
+/** A usable display name (trimmed, control characters out, at most 80 characters) or null. */
+export function cleanDisplayName(raw: unknown): string | null {
+  if (typeof raw !== "string") return null;
+  // eslint-disable-next-line no-control-regex
+  const v = raw.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim().slice(0, MAX_DISPLAY_NAME);
+  return v || null;
+}
+
+/** id -> name from get_trip_members rows; rows without a usable name are left out. */
+export function namesById(rows: ReadonlyArray<{ user_id?: unknown; display_name?: unknown }> | null | undefined): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const r of Array.isArray(rows) ? rows : []) {
+    const name = cleanDisplayName(r?.display_name);
+    if (typeof r?.user_id === "string" && name) out[r.user_id] = name;
+  }
+  return out;
+}
+
+export function ownerLabel(name: string | null | undefined): string {
+  return name ? `${name} (בעל הטיול)` : "בעל הטיול";
+}
+
+export function buildMemberList(
+  trip: TripMembersInput,
+  myId: string | null | undefined,
+  names: Readonly<Record<string, string>> = {},
+): TripMemberList {
   const ownerId = trip.owner_id || null;
   const seen = new Set<string>();
   const members: TripMember[] = [];
@@ -34,9 +63,9 @@ export function buildMemberList(trip: TripMembersInput, myId: string | null | un
     seen.add(id);
     const n = members.length + 1;
     const suffix = idSuffix(id);
-    members.push({ id, n, suffix, label: `משתתף ${n} · …${suffix}`, isMe: !!myId && id === myId });
+    members.push({ id, n, suffix, label: names[id] || `משתתף ${n} · …${suffix}`, isMe: !!myId && id === myId });
   }
-  return { owner: ownerId ? { id: ownerId, isMe: !!myId && ownerId === myId } : null, members };
+  return { owner: ownerId ? { id: ownerId, isMe: !!myId && ownerId === myId, label: ownerLabel(names[ownerId]) } : null, members };
 }
 
 type TripRef = { id: string };
