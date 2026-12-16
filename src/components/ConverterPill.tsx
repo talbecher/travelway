@@ -6,12 +6,15 @@ import { getRates, convert, staleRateLabel } from "@/lib/fx";
 import { supabase } from "@/integrations/supabase/client";
 import { useQueryClient } from "@tanstack/react-query";
 import { BottomSheet } from "./BottomSheet";
-import { initialConverterPair } from "@/lib/converter-pair";
-
-const CURRENCIES = ["ILS", "JPY", "USD", "EUR"] as const;
+import {
+  converterCurrencies, converterPillLabel, converterQuickPairs, currencyFractionDigits,
+  currencySymbol, fallbackConverterPair, initialConverterPair,
+} from "@/lib/converter-pair";
 
 export function ConverterPill() {
   const [open, setOpen] = useState(false);
+  const base = useBaseCurrency();
+  const target = useTargetCurrency();
   return (
     <>
       <button
@@ -19,7 +22,7 @@ export function ConverterPill() {
         className="text-xs px-3 py-1.5 rounded-full bg-card border border-border text-muted-foreground min-h-0 h-auto"
         aria-label="ממיר מטבע"
       >
-        ₪ ⇄ ¥
+        {converterPillLabel(base, target)}
       </button>
       <BottomSheet open={open} onOpenChange={setOpen} title="ממיר מטבע" repositionInputs={false}>
         <Converter />
@@ -40,8 +43,9 @@ function Converter() {
   // Remounted on every opening (BottomSheet drops its content when closed), so a swap made
   // here lasts only for this opening.
   const opening = initialConverterPair(trip?.currency_code, base);
-  const [from, setFrom] = useState(opening?.from ?? "ILS");
-  const [to, setTo] = useState(opening?.to ?? "JPY");
+  const fallback = fallbackConverterPair(base);
+  const [from, setFrom] = useState(opening?.from ?? fallback.from);
+  const [to, setTo] = useState(opening?.to ?? fallback.to);
   const [amount, setAmount] = useState("100");
   const [useManual, setUseManual] = useState(false);
   // Trip/settings may arrive after the sheet opened: follow the opening pair until the user
@@ -64,14 +68,16 @@ function Converter() {
     }, 50);
     return () => clearTimeout(t);
   }, []);
-  const currencyOptions = Array.from(new Set<string>([...CURRENCIES, from, to, base, target]));
+  const currencyOptions = converterCurrencies(base, target, from, to);
 
   useEffect(() => {
     getRates().then((r) => { setRates(r); setLoading(false); });
   }, []);
 
   const n = Number(amount) || 0;
-  const result = convert(n, from, to, rates, useManual && manual > 0 ? manual : null);
+  const manualRate = useManual && manual > 0 ? { base, target, rate: manual } : null;
+  const result = convert(n, from, to, rates, manualRate);
+  const manualApplies = !manualRate || (from === base && to === target) || (from === target && to === base);
 
   function setPair(f: string, t: string) { pairTouched.current = true; setFrom(f); setTo(t); }
 
@@ -111,22 +117,25 @@ function Converter() {
 
       <div className="text-center py-6 border-y border-border">
         <div className="text-4xl font-medium tabular-nums">
-          {result.toLocaleString(undefined, { maximumFractionDigits: to === "JPY" ? 0 : 2 })}
+          {result.toLocaleString(undefined, { maximumFractionDigits: currencyFractionDigits(to) })}
         </div>
         <div className="text-sm text-muted-foreground mt-1">{to}</div>
       </div>
 
       <div className="grid grid-cols-4 gap-2">
-        <QuickBtn onClick={() => setPair("ILS","JPY")}>₪→¥</QuickBtn>
-        <QuickBtn onClick={() => setPair("JPY","ILS")}>¥→₪</QuickBtn>
-        <QuickBtn onClick={() => setPair("USD","JPY")}>$→¥</QuickBtn>
-        <QuickBtn onClick={() => setPair("EUR","JPY")}>€→¥</QuickBtn>
+        {converterQuickPairs(base, target).map(([f, t]) => (
+          <QuickBtn key={`${f}>${t}`} onClick={() => setPair(f, t)}>{currencySymbol(f)}→{currencySymbol(t)}</QuickBtn>
+        ))}
       </div>
 
       <label className="flex items-center justify-between text-sm py-2">
         <span>שער מוגדר ידנית</span>
         <input type="checkbox" checked={useManual} onChange={(e) => setUseManual(e.target.checked)} className="min-h-0 h-4 w-8" />
       </label>
+
+      {useManual && !manualApplies && (
+        <p className="text-xs text-muted-foreground">השער הידני חל רק על {base} ⇄ {target}.</p>
+      )}
 
       {useManual && (
         <div>

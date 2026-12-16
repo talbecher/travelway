@@ -190,3 +190,23 @@ describe("resolveConversion: a stale rate never counts as a usable rate", () => 
     expect(c.sameCurrency).toBe(true);
   });
 });
+
+describe("convert with a manual rate (trip base ↔ target)", () => {
+  const live = { rates: { JPY: 41.5, EUR: 0.25 }, date: "2026-11-12" } as never;
+  it("applies both ways to the trip's own pair, as before for ILS ↔ JPY", () => {
+    const m = { base: "ILS", target: "JPY", rate: 40 };
+    expect(convert(100, "ILS", "JPY", live, m)).toBe(4000);
+    expect(convert(4000, "JPY", "ILS", live, m)).toBe(100);
+  });
+  it("applies to any trip pair, e.g. ILS ↔ EUR", () => {
+    const m = { base: "ILS", target: "EUR", rate: 0.3 };
+    expect(convert(100, "ILS", "EUR", null, m)).toBeCloseTo(30);
+    expect(convert(30, "EUR", "ILS", null, m)).toBeCloseTo(100);
+  });
+  it("does not touch other pairs, and ignores a non-positive rate", () => {
+    const m = { base: "ILS", target: "EUR", rate: 0.3 };
+    expect(convert(100, "ILS", "JPY", live, m)).toBeCloseTo(4150);
+    expect(convert(100, "ILS", "JPY", live, { base: "ILS", target: "JPY", rate: 0 })).toBeCloseTo(4150);
+    expect(convert(100, "ILS", "JPY", live, null)).toBeCloseTo(4150);
+  });
+});

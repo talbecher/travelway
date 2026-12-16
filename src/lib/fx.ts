@@ -90,18 +90,21 @@ export async function getRates(): Promise<Rates | null> {
   return readLastGood();
 }
 
+/** Manual rate of the trip: 1 {base} = {rate} {target} (settings.manual_exchange_rate). */
+export type ManualRate = { base: string; target: string; rate: number };
+
 export function convert(
   amount: number,
   from: string,
   to: string,
   rates: Rates | null,
-  manualIlsToJpy?: number | null,
+  manual?: ManualRate | null,
 ): number {
   if (from === to) return amount;
-  // ILS <-> JPY manual override
-  if (manualIlsToJpy && manualIlsToJpy > 0) {
-    if (from === "ILS" && to === "JPY") return amount * manualIlsToJpy;
-    if (from === "JPY" && to === "ILS") return amount / manualIlsToJpy;
+  // Manual override applies only to the trip's own base <-> target pair.
+  if (manual && manual.rate > 0) {
+    if (from === manual.base && to === manual.target) return amount * manual.rate;
+    if (from === manual.target && to === manual.base) return amount / manual.rate;
   }
   if (!rates) return 0;
   // rates are ILS -> X. Convert via ILS.
