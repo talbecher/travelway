@@ -3,11 +3,6 @@ export function ils(n: number | null | undefined) {
   return `₪${v.toLocaleString("he-IL", { maximumFractionDigits: 0 })}`;
 }
 
-export function jpy(n: number | null | undefined) {
-  const v = Number(n ?? 0);
-  return `¥${v.toLocaleString("ja-JP", { maximumFractionDigits: 0 })}`;
-}
-
 export function hebDate(iso: string) {
   const d = new Date(iso + "T00:00:00");
   return d.toLocaleDateString("he-IL", { day: "2-digit", month: "2-digit" });
