@@ -3,8 +3,10 @@
  * Pure: limits, units and the decision on the RPC answer live here; the RPC call itself is
  * injected (google-quota.server.ts binds it to supabaseAdmin). The SQL side
  * (`consume_google_quota`, migration 0021) only checks ranges: units 1–10, limit ≥ units.
- * Any answer other than "ok" (limit reached, invalid input, RPC error, thrown error) means:
- * do not call Google, return `error: "quota_exceeded"` in the function's usual response shape.
+ * Only a reached limit ("user_limit" / "global_limit") blocks: do not call Google, return
+ * `error: "quota_exceeded"` in the function's usual response shape. A failed check (RPC error,
+ * thrown error, "invalid", bad arguments, unexpected answer) does not block: Google is called
+ * and console.error logs "[google-quota] check_failed kind=… code=… msg=…" (never the user id).
  */
 
 export type GoogleQuotaKind =
@@ -69,7 +71,30 @@ export function quotaAllowed(result: { data: unknown; error: unknown } | null | 
   return !!result && !result.error && result.data === "ok";
 }
 
-/** Reserve `units` for `kind`; false (fail closed) on any other answer or a thrown error. */
+/** The only answers that block the Google request. */
+const LIMIT_ANSWERS = new Set(["user_limit", "global_limit"]);
+
+const UUID_RE = /[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi;
+
+/** One line of log text: no newlines, no ids (an RPC message can quote the uuid it got), short. */
+function logText(value: unknown, max: number): string {
+  return String(value ?? "-")
+    .replace(UUID_RE, "<uuid>")
+    .replace(/\s+/g, " ")
+    .trim()
+    .slice(0, max);
+}
+
+function logCheckFailed(kind: string, code: unknown, msg: unknown): void {
+  console.error(
+    `[google-quota] check_failed kind=${logText(kind, 32)} code=${logText(code, 40)} msg=${logText(msg, 160)}`,
+  );
+}
+
+/**
+ * Reserve `units` for `kind`. false only when a limit is reached; a failed check returns true
+ * (Google is still called) and is logged with console.error.
+ */
 export async function reserveGoogleQuota(
   rpc: QuotaRpc,
   userId: string,
@@ -77,15 +102,28 @@ export async function reserveGoogleQuota(
   units: number,
 ): Promise<boolean> {
   const args = quotaArgs(userId, kind, units);
-  if (!args) return false;
+  if (!args) {
+    logCheckFailed(kind, "bad_args", `units=${units} user=${userId ? "set" : "missing"}`);
+    return true;
+  }
   try {
     const result = await rpc(args);
-    const ok = quotaAllowed(result);
-    if (!ok) console.warn(`[google-quota] ${kind} not allowed: ${result?.error ? "rpc_error" : String(result?.data)}`);
-    return ok;
-  } catch {
-    console.warn(`[google-quota] ${kind} not allowed: rpc_threw`);
-    return false;
+    if (quotaAllowed(result)) return true;
+    const error = result?.error as { code?: unknown; message?: unknown } | null | undefined;
+    if (error) {
+      logCheckFailed(kind, error.code ?? "rpc_error", error.message);
+      return true;
+    }
+    if (typeof result?.data === "string" && LIMIT_ANSWERS.has(result.data)) {
+      console.warn(`[google-quota] ${kind} not allowed: ${result.data}`);
+      return false;
+    }
+    logCheckFailed(kind, "unexpected", result?.data);
+    return true;
+  } catch (e) {
+    const err = e as { name?: unknown; message?: unknown } | null;
+    logCheckFailed(kind, err?.name ?? "throw", err?.message ?? e);
+    return true;
   }
 }
 

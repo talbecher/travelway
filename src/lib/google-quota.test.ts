@@ -1,5 +1,5 @@
 // @ts-ignore -- uses the project's existing bun test runner.
-import { afterEach, describe, expect, it } from "bun:test";
+import { afterEach, beforeEach, describe, expect, it } from "bun:test";
 import {
   GOOGLE_QUOTA_GLOBAL_LIMIT,
   GOOGLE_QUOTA_LIMITS,
@@ -76,31 +76,91 @@ describe("quotaAllowed", () => {
   });
 });
 
-describe("reserveGoogleQuota (fail closed)", () => {
-  it("passes the arguments and allows on ok", async () => {
+describe("reserveGoogleQuota: limits block, failed checks do not", () => {
+  const realError = console.error;
+  const realWarn = console.warn;
+  let errors: string[] = [];
+  let warns: string[] = [];
+  beforeEach(() => {
+    errors = [];
+    warns = [];
+    console.error = (...a: unknown[]) => void errors.push(a.map(String).join(" "));
+    console.warn = (...a: unknown[]) => void warns.push(a.map(String).join(" "));
+  });
+  afterEach(() => {
+    console.error = realError;
+    console.warn = realWarn;
+  });
+
+  it("passes the arguments and allows on ok, logging nothing", async () => {
     const calls: QuotaRpcArgs[] = [];
-    const ok = await reserveGoogleQuota(async (a) => (calls.push(a), { data: "ok", error: null }), USER, "destination", 4);
-    expect(ok).toBe(true);
-    expect(calls).toEqual([{ _user: USER, _kind: "destination", _units: 4, _user_limit: 20, _global_limit: 3000 }]);
+    const rpc = async (a: QuotaRpcArgs) => (calls.push(a), { data: "ok", error: null });
+    expect(await reserveGoogleQuota(rpc, USER, "destination", 4)).toBe(true);
+    expect(calls).toEqual([
+      { _user: USER, _kind: "destination", _units: 4, _user_limit: 20, _global_limit: 3000 },
+    ]);
+    expect(errors).toEqual([]);
+    expect(warns).toEqual([]);
   });
 
-  it("refuses on a limit answer, an RPC error or a thrown error", async () => {
-    for (const data of ["user_limit", "global_limit", "invalid"]) {
-      expect(await reserveGoogleQuota(async () => ({ data, error: null }), USER, "photo", 1)).toBe(false);
+  it("a reached limit blocks (console.warn, no check_failed)", async () => {
+    for (const data of ["user_limit", "global_limit"]) {
+      expect(await reserveGoogleQuota(async () => ({ data, error: null }), USER, "photo", 1)).toBe(
+        false,
+      );
     }
-    expect(await reserveGoogleQuota(async () => ({ data: null, error: { code: "PGRST202" } }), USER, "photo", 1)).toBe(false);
-    expect(
-      await reserveGoogleQuota(async () => {
-        throw new Error("network");
-      }, USER, "photo", 1),
-    ).toBe(false);
+    expect(warns).toEqual([
+      "[google-quota] photo not allowed: user_limit",
+      "[google-quota] photo not allowed: global_limit",
+    ]);
+    expect(errors).toEqual([]);
   });
 
-  it("an impossible reservation never reaches the RPC", async () => {
+  it("an RPC error allows Google and logs its code and message, without the user id", async () => {
+    const rpc = async () => ({
+      data: null,
+      error: {
+        code: "PGRST202",
+        message: `Could not find the function public.consume_google_quota for ${USER}\nin the schema cache`,
+      },
+    });
+    expect(await reserveGoogleQuota(rpc, USER, "autocomplete", 1)).toBe(true);
+    expect(errors).toHaveLength(1);
+    expect(errors[0]).toStartWith("[google-quota] check_failed kind=autocomplete code=PGRST202 msg=");
+    expect(errors[0]).toContain("Could not find the function");
+    expect(errors[0]).not.toContain(USER);
+    expect(errors[0]).not.toContain("\n");
+  });
+
+  it("a thrown error allows Google and logs its name and message", async () => {
+    const rpc = async () => {
+      throw new TypeError("fetch failed");
+    };
+    expect(await reserveGoogleQuota(rpc, USER, "details", 1)).toBe(true);
+    expect(errors).toEqual(["[google-quota] check_failed kind=details code=TypeError msg=fetch failed"]);
+  });
+
+  it("invalid or unexpected answers allow Google and log code=unexpected", async () => {
+    for (const data of ["invalid", null, true, "something"]) {
+      expect(await reserveGoogleQuota(async () => ({ data, error: null }), USER, "media", 1)).toBe(
+        true,
+      );
+    }
+    expect(errors).toHaveLength(4);
+    expect(errors[0]).toBe("[google-quota] check_failed kind=media code=unexpected msg=invalid");
+    expect(errors.every((e) => e.includes("code=unexpected"))).toBe(true);
+  });
+
+  it("bad arguments skip the RPC, allow Google and log code=bad_args", async () => {
     let called = false;
-    const ok = await reserveGoogleQuota(async () => ((called = true), { data: "ok", error: null }), USER, "media", 11);
-    expect(ok).toBe(false);
+    const rpc = async () => ((called = true), { data: "ok", error: null });
+    expect(await reserveGoogleQuota(rpc, USER, "media", 11)).toBe(true);
+    expect(await reserveGoogleQuota(rpc, "", "media", 1)).toBe(true);
     expect(called).toBe(false);
+    expect(errors).toEqual([
+      "[google-quota] check_failed kind=media code=bad_args msg=units=11 user=set",
+      "[google-quota] check_failed kind=media code=bad_args msg=units=1 user=missing",
+    ]);
   });
 });
 
