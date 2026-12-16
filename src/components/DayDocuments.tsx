@@ -13,7 +13,7 @@ function useDocumentsOn(dateKey: string | null | undefined): TripDocument[] {
 }
 
 /**
- * Home (active trip): "today's tickets". `todayKey` is the trip-clock date (the trip country's time zone, else the device's).
+ * Home (active trip): "today's tickets". `todayKey` is the trip-clock date (Asia/Tokyo).
  * Renders nothing when no document is dated today. A tap opens the document on the documents page.
  */
 export function TodayDocumentsCard({ todayKey }: { todayKey: string }) {
