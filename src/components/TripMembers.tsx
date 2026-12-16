@@ -1,18 +1,31 @@
 import { useNavigate } from "@tanstack/react-router";
-import { useMutation, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { toast } from "sonner";
 import { LogOut, UserMinus } from "lucide-react";
 import { supabase } from "@/integrations/supabase/client";
 import { assertOnline } from "@/hooks/use-online";
 import { clearActiveTripId, getActiveTripId, setActiveTripId } from "@/lib/constants";
-import { afterLeave, buildMemberList, membershipErrorMessage, type TripMembersInput } from "@/lib/trip-members";
+import { afterLeave, buildMemberList, membershipErrorMessage, namesById, type TripMembersInput } from "@/lib/trip-members";
 
 type TripRef = TripMembersInput & { id: string; title: string };
 
 /** "בעל הטיול" and the participants. The owner can remove a participant (remove_trip_member). */
 export function TripMembers({ trip, userId }: { trip: TripRef; userId: string | undefined }) {
   const qc = useQueryClient();
-  const list = buildMemberList(trip, userId);
+  const idsKey = (trip.shared_user_ids ?? []).join(",");
+  // Names are optional: while loading, or if the call fails, the numbered labels are shown.
+  const namesQuery = useQuery({
+    queryKey: ["trip-member-names", trip.id, trip.owner_id, idsKey],
+    enabled: !!userId,
+    staleTime: 5 * 60 * 1000,
+    retry: false,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc("get_trip_members", { _trip_id: trip.id });
+      if (error) throw error;
+      return namesById(data);
+    },
+  });
+  const list = buildMemberList(trip, userId, namesQuery.data ?? {});
   const iAmOwner = !!userId && trip.owner_id === userId;
 
   const remove = useMutation({
@@ -41,7 +54,7 @@ export function TripMembers({ trip, userId }: { trip: TripRef; userId: string | 
       <ul className="space-y-1.5">
         {list.owner && (
           <li className="flex items-center justify-between gap-3 min-h-11 text-sm">
-            <span>בעל הטיול{list.owner.isMe ? " (אתה)" : ""}</span>
+            <span><bdi>{list.owner.label}</bdi>{list.owner.isMe ? " (אתה)" : ""}</span>
           </li>
         )}
         {list.members.map((m) => (
