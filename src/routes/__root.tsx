@@ -33,6 +33,8 @@ import { getActiveTripId } from "@/lib/constants";
 import { OfflineBanner } from "@/components/OfflineBanner";
 import { registerServiceWorker } from "@/lib/register-sw";
 import { startOfflinePersistence } from "@/lib/offline-persist";
+import { isPublicLegalPath } from "@/lib/legal";
+import { LegalLinks } from "@/components/LegalLinks";
 
 const THEME_INIT = `(function(){try{var t=localStorage.getItem('theme');if(!t){localStorage.setItem('theme','light');t='light';}if(t==='dark')document.documentElement.classList.add('dark');}catch(e){}})();`;
 
@@ -143,6 +145,8 @@ function RootShell({ children }: { children: ReactNode }) {
 
 function RootComponent() {
   const { queryClient } = Route.useRouteContext();
+  // /privacy and /terms open without signing in: no AuthGate, no app shell.
+  const publicLegal = useRouterState({ select: (s) => isPublicLegalPath(s.location.pathname) });
 
   useEffect(() => {
     registerServiceWorker();
@@ -153,9 +157,13 @@ function RootComponent() {
     <QueryClientProvider client={queryClient}>
       <AuthListener />
       <OfflineBanner />
-      <AuthGate>
-        <AppShell />
-      </AuthGate>
+      {publicLegal ? (
+        <Outlet />
+      ) : (
+        <AuthGate>
+          <AppShell />
+        </AuthGate>
+      )}
       <Toaster position="top-center" richColors={false} />
     </QueryClientProvider>
   );
@@ -333,6 +341,7 @@ function SwitchTripButton() {
         >
           גישת AI לקריאת הטיול
         </Link>
+        <LegalLinks className="mt-3 block text-center text-xs text-muted-foreground" />
         <div className="mt-3 border-t border-border pt-2">
           <button
             type="button"

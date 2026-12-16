@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { lovable } from "@/integrations/lovable/index";
 import { toast } from "sonner";
+import { Link } from "@tanstack/react-router";
 import logoAsset from "@/assets/travelway-logo.png.asset.json";
 
 
@@ -45,6 +46,10 @@ export function SignInScreen() {
         </button>
         <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
           התחברות מאפשרת לך לגשת לטיולים שלך ולשתף אותם.
+        </p>
+        <p className="text-[11px] text-muted-foreground text-center leading-relaxed">
+          בכניסה אתם מסכימים ל<Link to="/terms" className="underline underline-offset-2">תנאי השימוש</Link>
+          {" "}ול<Link to="/privacy" className="underline underline-offset-2">מדיניות הפרטיות</Link>
         </p>
       </div>
     </div>
