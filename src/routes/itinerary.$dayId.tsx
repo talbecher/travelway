@@ -46,6 +46,7 @@ import { WeatherIcon } from "@/components/WeatherIcon";
 
 import { DateField } from "@/components/DateField";
 import { HotelForm, type Hotel } from "@/components/HotelForm";
+import { formHasLocation, locationSaveRule, storedHadLocation } from "@/lib/entry-location-rule";
 import { syncHotelToItinerary } from "@/lib/hotels";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
@@ -3884,6 +3885,20 @@ function LodgingForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
   const [resolvedCoords, setResolvedCoords] = useState<{ lat: number; lng: number } | null>(initialCoords);
   const resolver = useResolveMapsUrl(initialCoords);
   useEffect(() => { setResolvedCoords(resolver.resolved); }, [resolver.resolved]);
+  // An edit that removes the location this lodging had offers to save it as a note instead;
+  // a lodging that never had one is not blocked.
+  const [noLocationAsk, setNoLocationAsk] = useState(false);
+  const hadLocation = !!existing && storedHadLocation(existing);
+  function saveAsNote() {
+    if (!assertOnline()) return;
+    const body = lodgingDescription(price, url, cancel, notes);
+    void mut.submit({
+      entry_type: "note", title: name.trim(),
+      description: body || name.trim(), time_of_day: time || null, icon_emoji: "📝",
+      ...(existing ? { google_maps_url: null, linked_recommendation_id: null, latitude: null, longitude: null } : {}),
+      display_order: existing?.display_order ?? defaultOrder,
+    }, onDone);
+  }
   return (
     <form onSubmit={async (e) => {
       e.preventDefault();
@@ -3899,6 +3914,12 @@ function LodgingForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
         ? await resolver.tryResolve(mapsUrl)
         : null;
       const c = local ?? resolvedCoords ?? awaited;
+      const rule = locationSaveRule({
+        entryType: "hotel_checkin",
+        hasLocation: formHasLocation({ point: c, mapsUrl }),
+        existing: existing ? { hadLocation } : null,
+      });
+      if (rule === "ask-note") { setNoLocationAsk(true); return; }
       void mut.submit({
         entry_type: "hotel_checkin", title: name.trim(),
         description: description || null, time_of_day: time || null, icon_emoji: "🏨",
@@ -3907,6 +3928,16 @@ function LodgingForm({ dayId, defaultOrder, existing, onDone }: BaseFormProps) {
         display_order: existing?.display_order ?? defaultOrder,
       }, onDone);
     }} className="space-y-3">
+      <ChoiceDialog
+        open={noLocationAsk}
+        title="לא נבחר מיקום. לשמור כהערה?"
+        description="לינה בלי מיקום לא תופיע כתחנה לניווט."
+        onCancel={() => setNoLocationAsk(false)}
+        choices={[
+          { label: "שמור כהערה", primary: true, testId: "no-location-note", onSelect: () => { setNoLocationAsk(false); saveAsNote(); } },
+          { label: "חזור לעריכה", testId: "no-location-back", onSelect: () => setNoLocationAsk(false) },
+        ]}
+      />
       {mut.dialog}
       <div><L>שם המלון</L><input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} /></div>
       <div><L>שעת צ׳ק-אין</L><input type="time" value={time} onChange={(e) => setTime(e.target.value)} dir="ltr" className={inputCls} /></div>
@@ -4137,6 +4168,13 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
   const { data: tripRecs = [] } = useRecs();
   const linkedRec = linkedId ? tripRecs.find((r) => r.id === linkedId) : undefined;
   const [unlinkAsk, setUnlinkAsk] = useState(false);
+  // A place without a location can't be navigated to: adding one (or an edit that removes the
+  // location it had) offers to save it as a note instead. Old entries that never had one are not blocked.
+  const [noLocationAsk, setNoLocationAsk] = useState(false);
+  const existingLinkedRec = existing?.linked_recommendation_id
+    ? tripRecs.find((r) => r.id === existing.linked_recommendation_id)
+    : undefined;
+  const hadLocation = !!existing && storedHadLocation(existing, existingLinkedRec);
 
   function handlePlace(p: SelectedPlace) {
     setLinkedId(null);
@@ -4158,6 +4196,22 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
     setPlaceCoords(null);
     setSelectedPlaceId(null);
     setPhotoUrl(null);
+  }
+
+  /** "שמור כהערה": same text and time, no location, no recommendation link. */
+  async function saveAsNote() {
+    if (!assertOnline()) return;
+    const body = recType === "food"
+      ? [foodType && `סוג: ${foodType}`, notes].filter(Boolean).join("\n")
+      : notes;
+    await mut.submit({
+      entry_type: "note", title: name.trim(),
+      description: body.trim() || name.trim(), time_of_day: time || null,
+      icon_emoji: "📝",
+      location_name: area || null,
+      ...(existing ? { google_maps_url: null, linked_recommendation_id: null, latitude: null, longitude: null } : {}),
+      display_order: existing?.display_order ?? defaultOrder,
+    }, onDone);
   }
 
   async function save(keepLink: string | null) {
@@ -4217,6 +4271,19 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
       e.preventDefault();
       if (!assertOnline()) return;
       if (!name.trim()) { toast.error(recType === "food" ? "שם המסעדה חסר" : "שם האטרקציה חסר"); return; }
+      const rule = locationSaveRule({
+        entryType: recType,
+        hasLocation: formHasLocation({
+          point: placeCoords ?? resolvedCoords,
+          mapsUrl,
+          linked: linkedRec ?? null,
+        }),
+        existing: existing ? { hadLocation } : null,
+      });
+      if (rule === "ask-note") {
+        setNoLocationAsk(true);
+        return;
+      }
       // A manual rename whose name no longer shares a word with the linked recommendation asks.
       const renamed = !!existing && name.trim() !== existing.title.trim();
       if (renamed && linkedRec && linkedRecNameConflict({ title: name }, linkedRec)) {
@@ -4233,6 +4300,16 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
         choices={[
           { label: "נתק", primary: true, testId: "edit-unlink", onSelect: () => { setUnlinkAsk(false); setLinkedId(null); void save(null); } },
           { label: "השאר", testId: "edit-keep", onSelect: () => { setUnlinkAsk(false); void save(linkedId); } },
+        ]}
+      />
+      <ChoiceDialog
+        open={noLocationAsk}
+        title="לא נבחר מיקום. לשמור כהערה?"
+        description={recType === "food" ? "מסעדה בלי מיקום לא תופיע כתחנה לניווט." : "אטרקציה בלי מיקום לא תופיע כתחנה לניווט."}
+        onCancel={() => setNoLocationAsk(false)}
+        choices={[
+          { label: "שמור כהערה", primary: true, testId: "no-location-note", onSelect: () => { setNoLocationAsk(false); void saveAsNote(); } },
+          { label: "חזור לעריכה", testId: "no-location-back", onSelect: () => setNoLocationAsk(false) },
         ]}
       />
       {mut.dialog}
@@ -4274,6 +4351,9 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
       {(manualMode || placeSelected) && (
         <>
           <div><L>{recType === "food" ? "שם המסעדה" : "שם האטרקציה"}</L><input value={name} onChange={(e) => setName(e.target.value)} required className={inputCls} /></div>
+          {existing && !hadLocation && !formHasLocation({ point: placeCoords ?? resolvedCoords, mapsUrl, linked: linkedRec ?? null }) && (
+            <div className="text-[12px] text-muted-foreground">אין מיקום שמור לתחנה הזו. אפשר להוסיף לינק גוגל מפות כדי שתופיע בניווט.</div>
+          )}
           <div><L>שעה מתוכננת</L><input type="time" value={time} onChange={(e) => setTime(e.target.value)} dir="ltr" className={inputCls} /></div>
           <div><L>אזור / שכונה</L><input value={area} onChange={(e) => setArea(e.target.value)} dir="ltr" className={inputCls} /></div>
           {recType === "food" && (
