@@ -1611,6 +1611,15 @@ export type Database = {
       get_day_proposal_view: { Args: { _id: string }; Returns: Json }
       get_document_proposal_view: { Args: { _id: string }; Returns: Json }
       get_item_proposal_view: { Args: { _id: string }; Returns: Json }
+      get_trip_members: {
+        Args: { _trip_id: string }
+        Returns: {
+          display_name: string
+          is_owner: boolean
+          join_order: number
+          user_id: string
+        }[]
+      }
       import_my_map: {
         Args: {
           _city: string
