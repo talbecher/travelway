@@ -4,6 +4,7 @@ import { ChevronDown, Clock, ListOrdered, Navigation } from "lucide-react";
 import type { StoredLocation } from "@/lib/day-location";
 import { stopNavTarget } from "@/lib/home-stop-location";
 import { navigationHref } from "@/lib/stop-navigation";
+import { isNavigable } from "@/lib/stop-kind";
 import { todayStopsTimeline } from "@/lib/today-stops";
 
 export type TodayStopsEntry = {
@@ -36,9 +37,9 @@ function hhmmNow(d: Date) {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-/** Same link as the Live Now card, with the day screen's resolved coordinates. Notes have none. */
+/** Navigation link with the day screen's resolved coordinates; only for a stop that has a place to go to. */
 function stopHref(entry: TodayStopsEntry) {
-  if (entry.entry_type === "note") return null;
+  if (!isNavigable(entry)) return null;
   return navigationHref(stopNavTarget(entry, entry.location_name?.trim() || entry.title));
 }
 
