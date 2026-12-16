@@ -13,6 +13,7 @@ import { assertOnline } from "@/hooks/use-online";
 import { ThemeToggle } from "@/components/ThemeToggle";
 import { DateField } from "@/components/DateField";
 import { LegalLinks } from "@/components/LegalLinks";
+import { LeaveTripRow, TripMembers } from "@/components/TripMembers";
 import { Plane, Share2, Trash2, Pencil, Compass, CalendarDays, Users, Wallet, Tag, Coins, Sparkles, ChevronDown, ArrowLeft } from "lucide-react";
 import { CURRENCIES, isValidCurrency, searchCountries, type Country } from "@/lib/countries";
 
@@ -352,6 +353,8 @@ function Onboarding() {
               </button>
             </div>
           )}
+          {existingTrip && <TripMembers trip={existingTrip} userId={user?.id} />}
+          {existingTrip && !isOwner && <LeaveTripRow trip={existingTrip} allTrips={allTrips} />}
           {isOwner && (
             <div className="pt-2 border-t border-[color:var(--ob-line)] flex items-center justify-between gap-3">
               <div className="text-sm text-[color:var(--ob-muted)]">מחיקת הטיול</div>
