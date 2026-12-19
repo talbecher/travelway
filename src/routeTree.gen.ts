@@ -21,6 +21,7 @@ import { Route as PrivacyRouteImport } from './routes/privacy'
 import { Route as RecommendationsRouteImport } from './routes/recommendations'
 import { Route as SummaryRouteImport } from './routes/summary'
 import { Route as TermsRouteImport } from './routes/terms'
+import { Route as ApiMcpRouteImport } from './routes/api/mcp'
 import { Route as ChecklistProposalsIdRouteImport } from './routes/checklist-proposals.$id'
 import { Route as DayProposalsIdRouteImport } from './routes/day-proposals.$id'
 import { Route as DocumentProposalsIdRouteImport } from './routes/document-proposals.$id'
@@ -96,6 +97,11 @@ const SummaryRoute = SummaryRouteImport.update({
 const TermsRoute = TermsRouteImport.update({
   id: '/terms',
   path: '/terms',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiMcpRoute = ApiMcpRouteImport.update({
+  id: '/api/mcp',
+  path: '/api/mcp',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ChecklistProposalsIdRoute = ChecklistProposalsIdRouteImport.update({
@@ -197,6 +203,7 @@ export interface FileRoutesByFullPath {
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -226,6 +233,7 @@ export interface FileRoutesByTo {
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -257,6 +265,7 @@ export interface FileRoutesById {
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
+  '/api/mcp': typeof ApiMcpRoute
   '/checklist-proposals/$id': typeof ChecklistProposalsIdRoute
   '/day-proposals/$id': typeof DayProposalsIdRoute
   '/document-proposals/$id': typeof DocumentProposalsIdRoute
@@ -289,6 +298,7 @@ export interface FileRouteTypes {
     | '/recommendations'
     | '/summary'
     | '/terms'
+    | '/api/mcp'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -318,6 +328,7 @@ export interface FileRouteTypes {
     | '/recommendations'
     | '/summary'
     | '/terms'
+    | '/api/mcp'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -348,6 +359,7 @@ export interface FileRouteTypes {
     | '/recommendations'
     | '/summary'
     | '/terms'
+    | '/api/mcp'
     | '/checklist-proposals/$id'
     | '/day-proposals/$id'
     | '/document-proposals/$id'
@@ -379,6 +391,7 @@ export interface RootRouteChildren {
   RecommendationsRoute: typeof RecommendationsRoute
   SummaryRoute: typeof SummaryRoute
   TermsRoute: typeof TermsRoute
+  ApiMcpRoute: typeof ApiMcpRoute
   ChecklistProposalsIdRoute: typeof ChecklistProposalsIdRoute
   DayProposalsIdRoute: typeof DayProposalsIdRoute
   DocumentProposalsIdRoute: typeof DocumentProposalsIdRoute
@@ -479,6 +492,13 @@ declare module '@tanstack/react-router' {
       path: '/terms'
       fullPath: '/terms'
       preLoaderRoute: typeof TermsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/mcp': {
+      id: '/api/mcp'
+      path: '/api/mcp'
+      fullPath: '/api/mcp'
+      preLoaderRoute: typeof ApiMcpRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/checklist-proposals/$id': {
@@ -623,6 +643,7 @@ const rootRouteChildren: RootRouteChildren = {
   RecommendationsRoute: RecommendationsRoute,
   SummaryRoute: SummaryRoute,
   TermsRoute: TermsRoute,
+  ApiMcpRoute: ApiMcpRoute,
   ChecklistProposalsIdRoute: ChecklistProposalsIdRoute,
   DayProposalsIdRoute: DayProposalsIdRoute,
   DocumentProposalsIdRoute: DocumentProposalsIdRoute,
