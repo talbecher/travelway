@@ -2,6 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
+import { guardConsentFraming } from "./lib/frame-guard";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -44,24 +45,29 @@ function isH3SwallowedErrorBody(body: string): boolean {
   }
 }
 
+async function handle(request: Request, env: unknown, ctx: unknown): Promise<Response> {
+  try {
+    // OAuth metadata for the MCP connector (RFC 9728 / RFC 8414), answered before TanStack.
+    if (new URL(request.url).pathname.startsWith("/.well-known/oauth-")) {
+      const { handleWellKnown } = await import("./lib/oauth.server");
+      const doc = handleWellKnown(request);
+      if (doc) return doc;
+    }
+    const handler = await getServerEntry();
+    const response = await handler.fetch(request, env, ctx);
+    return await normalizeCatastrophicSsrResponse(response);
+  } catch (error) {
+    console.error(error);
+    return new Response(renderErrorPage(), {
+      status: 500,
+      headers: { "content-type": "text/html; charset=utf-8" },
+    });
+  }
+}
+
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
-    try {
-      // OAuth metadata for the MCP connector (RFC 9728 / RFC 8414), answered before TanStack.
-      if (new URL(request.url).pathname.startsWith("/.well-known/oauth-")) {
-        const { handleWellKnown } = await import("./lib/oauth.server");
-        const doc = handleWellKnown(request);
-        if (doc) return doc;
-      }
-      const handler = await getServerEntry();
-      const response = await handler.fetch(request, env, ctx);
-      return await normalizeCatastrophicSsrResponse(response);
-    } catch (error) {
-      console.error(error);
-      return new Response(renderErrorPage(), {
-        status: 500,
-        headers: { "content-type": "text/html; charset=utf-8" },
-      });
-    }
+    // Every answer for /oauth/authorize (SSR HTML and error pages included) refuses framing.
+    return guardConsentFraming(new URL(request.url).pathname, await handle(request, env, ctx));
   },
 };
