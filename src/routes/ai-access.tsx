@@ -3,19 +3,26 @@ import { useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
-import { Copy, KeyRound } from "lucide-react";
+import { Copy, KeyRound, Sparkles, ChevronDown } from "lucide-react";
+import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
 import { useAuth } from "@/hooks/use-auth";
 import { useTripsList } from "@/hooks/use-trips-list";
 import { useActiveTripId } from "@/hooks/use-active-trip";
 import { createApiToken, listApiTokens, revokeApiToken } from "@/lib/api-tokens.functions";
+import {
+  AI_CONNECT_INTRO, CONNECT_CARDS, MCP_URL, connectionPermsHe, relativeDayHe, splitTokens, type TokenRow,
+} from "@/lib/ai-connect";
 
 export const Route = createFileRoute("/ai-access")({
   head: () => ({
     meta: [
-      { title: "גישת AI לטיול · TravelWay" },
-      { name: "description", content: "יצירה וביטול של טוקן קריאה בלבד לחיבור ChatGPT לנתוני הטיול" },
-      { property: "og:title", content: "גישת AI לטיול · TravelWay" },
-      { property: "og:description", content: "טוקן קריאה בלבד לנתוני הטיול" },
+      { title: "חיבור AI · TravelWay" },
+      { name: "description", content: "חיבור Claude או ChatGPT לטיול: עוזר אישי שמציע שינויים שתאשרו באפליקציה" },
+      { property: "og:title", content: "חיבור AI · TravelWay" },
+      { property: "og:description", content: "חיבור Claude או ChatGPT לטיול" },
       { property: "og:type", content: "website" },
       { name: "twitter:card", content: "summary" },
     ],
@@ -47,6 +54,8 @@ function AiAccessPage() {
   const [busy, setBusy] = useState(false);
   const [shown, setShown] = useState<string | null>(null);
   const scope = tripId || activeTripId || "";
+  const [disconnecting, setDisconnecting] = useState<TokenRow | null>(null);
+  const { connections, keys } = splitTokens(tokens.data ?? [], Date.now());
 
   async function onCreate(e: React.FormEvent) {
     e.preventDefault();
@@ -82,16 +91,45 @@ function AiAccessPage() {
     }
   }
 
+  async function onDisconnect(id: string) {
+    try {
+      await revoke({ data: { id } });
+      qc.invalidateQueries({ queryKey: ["api-tokens"] });
+      toast.success("החיבור נותק");
+    } catch {
+      toast.error("הניתוק נכשל");
+    }
+  }
+
   if (!user) return <p className="p-6 text-center text-muted-foreground">יש להתחבר כדי לנהל גישת AI.</p>;
 
   return (
     <div className="mx-auto max-w-xl space-y-6 p-4" dir="rtl">
-      <header className="space-y-1">
-        <h1 className="flex items-center gap-2 text-xl font-bold"><KeyRound size={20} /> גישת AI</h1>
-        <p className="text-sm text-muted-foreground">
-          כברירת מחדל הטוקן נותן גישת קריאה בלבד. אם תאפשרו הגשת הצעות, הצ׳אט יוכל לשמור הצעה להחלפת יום, והיא תחכה לאישור שלכם.
-        </p>
+      <header className="space-y-2">
+        <h1 className="flex items-center gap-2 text-xl font-bold"><Sparkles size={20} /> חיבור AI</h1>
+        <p className="text-sm text-muted-foreground">{AI_CONNECT_INTRO}</p>
       </header>
+
+      {connections.length > 0 && (
+        <ConnectionsList connections={connections} onDisconnect={(t) => setDisconnecting(t)} />
+      )}
+
+      <section className="space-y-3" aria-label="איך מתחברים">
+        {connections.length > 0 && <h2 className="font-semibold">חיבור נוסף</h2>}
+        {CONNECT_CARDS.map((c) => (
+          <ConnectCardView key={c.id} card={c} prominent={connections.length === 0} />
+        ))}
+      </section>
+
+      <details className="group rounded-xl border border-border bg-card" open={!!shown}>
+        <summary className="flex min-h-11 cursor-pointer list-none items-center justify-between gap-2 p-4 text-sm font-semibold">
+          <span className="flex items-center gap-2"><KeyRound size={16} /> מתקדם: מפתח ידני</span>
+          <ChevronDown size={18} className="transition-transform group-open:rotate-180" aria-hidden="true" />
+        </summary>
+        <div className="space-y-6 border-t border-border p-4">
+      <p className="text-sm text-muted-foreground">
+        למי שרוצה MCP Inspector או GPT מותאם. כברירת מחדל המפתח נותן גישת קריאה בלבד. אם תאפשרו הגשת הצעות, הצ׳אט יוכל לשמור הצעה, והיא תחכה לאישור שלכם.
+      </p>
 
       {shown && (
         <div className="space-y-2 rounded-xl border border-primary bg-card p-4" role="alert">
@@ -185,11 +223,11 @@ function AiAccessPage() {
       </form>
 
       <section className="space-y-2">
-        <h2 className="font-semibold">טוקנים קיימים</h2>
+        <h2 className="font-semibold">מפתחות קיימים</h2>
         {tokens.isLoading && <p className="text-sm text-muted-foreground">טוען…</p>}
-        {tokens.data?.length === 0 && <p className="text-sm text-muted-foreground">אין טוקנים עדיין.</p>}
+        {!tokens.isLoading && keys.length === 0 && <p className="text-sm text-muted-foreground">אין מפתחות עדיין.</p>}
         <ul className="space-y-2">
-          {tokens.data?.map((t) => {
+          {keys.map((t) => {
             const expired = new Date(t.expires_at) <= new Date();
             const state = t.revoked_at ? "בוטל" : expired ? "פג תוקף" : "פעיל";
             const perms = [
@@ -218,6 +256,85 @@ function AiAccessPage() {
           })}
         </ul>
       </section>
+        </div>
+      </details>
+
+      <AlertDialog open={!!disconnecting} onOpenChange={(o) => !o && setDisconnecting(null)}>
+        <AlertDialogContent dir="rtl">
+          <AlertDialogHeader>
+            <AlertDialogTitle>לנתק את {disconnecting?.label}?</AlertDialogTitle>
+            <AlertDialogDescription>
+              ה-AI לא יוכל יותר לקרוא את הטיול או להציע שינויים. הצעות שכבר נשמרו ולא אושרו יפסיקו לעבוד. אפשר להתחבר שוב בכל רגע.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter className="gap-2">
+            <AlertDialogCancel className="h-11">ביטול</AlertDialogCancel>
+            <AlertDialogAction className="h-11 bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              onClick={() => { const t = disconnecting; setDisconnecting(null); if (t) void onDisconnect(t.id); }}>
+              נתק
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
+  );
+}
+
+async function copyText(text: string) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast.success("הכתובת הועתקה");
+  } catch {
+    toast.error("ההעתקה נכשלה");
+  }
+}
+
+function ConnectCardView({ card, prominent }: { card: (typeof CONNECT_CARDS)[number]; prominent: boolean }) {
+  return (
+    <div className={`space-y-3 rounded-xl border bg-card p-4 ${prominent ? "border-primary shadow-sm" : "border-border"}`}>
+      <h3 className="text-base font-semibold">{card.title}</h3>
+      <div className="space-y-1">
+        <div className="text-xs text-muted-foreground">העתיקו את הכתובת</div>
+        <div className="flex items-center gap-2">
+          <code dir="ltr" className="min-w-0 flex-1 truncate rounded-lg bg-muted px-3 py-2.5 text-xs">{MCP_URL}</code>
+          <button type="button" onClick={() => copyText(MCP_URL)} aria-label={`העתקת הכתובת ל-${card.title}`}
+            className="flex h-11 shrink-0 items-center gap-1 rounded-lg bg-primary px-3 text-sm text-primary-foreground">
+            <Copy size={16} /> העתק
+          </button>
+        </div>
+      </div>
+      <ol className="space-y-2 text-sm">
+        {card.steps.map((step, i) => (
+          <li key={i} className="flex gap-2">
+            <span className="flex h-6 w-6 shrink-0 items-center justify-center rounded-full bg-muted text-xs font-semibold">{i + 1}</span>
+            <span className="pt-0.5">{step}</span>
+          </li>
+        ))}
+      </ol>
+      {card.note && <p className="text-xs text-muted-foreground">{card.note}</p>}
+    </div>
+  );
+}
+
+function ConnectionsList({ connections, onDisconnect }: { connections: TokenRow[]; onDisconnect: (t: TokenRow) => void }) {
+  const now = Date.now();
+  return (
+    <section className="space-y-2">
+      <h2 className="font-semibold">החיבורים שלכם</h2>
+      <ul className="space-y-2">
+        {connections.map((t) => (
+          <li key={t.id} className="flex items-center justify-between gap-2 rounded-xl border border-border bg-card p-3 text-sm">
+            <div className="min-w-0">
+              <p className="font-medium"><bdi>{t.label}</bdi> · <span className="text-muted-foreground">{t.trip_title ?? "טיול לא זמין"}</span></p>
+              <p className="text-xs text-muted-foreground">
+                {connectionPermsHe(t.scopes ?? [])} · התחבר {relativeDayHe(t.created_at, now)} · שימוש אחרון {relativeDayHe(t.last_used_at, now)}
+              </p>
+            </div>
+            <button type="button" onClick={() => onDisconnect(t)}
+              className="h-11 shrink-0 rounded-lg border border-destructive px-3 text-destructive">נתק</button>
+          </li>
+        ))}
+      </ul>
+    </section>
   );
 }

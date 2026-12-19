@@ -161,7 +161,7 @@ function Consent({ params, userId }: { params: Record<string, string>; userId: s
           בטל
         </button>
       </div>
-      <p className="text-xs text-muted-foreground text-center">אפשר לנתק בכל רגע במסך "גישת AI".</p>
+      <p className="text-xs text-muted-foreground text-center">אפשר לנתק בכל רגע במסך "חיבור AI".</p>
     </Shell>
   );
 }

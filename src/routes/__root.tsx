@@ -368,7 +368,7 @@ function SwitchTripButton() {
           onClick={() => setOpen(false)}
           className="mt-3 flex h-11 items-center justify-center rounded-lg border border-border text-sm text-muted-foreground"
         >
-          גישת AI לקריאת הטיול
+          חיבור AI
         </Link>
         <InstallAppRow className="mt-3" />
         <LegalLinks className="mt-3 block text-center text-xs text-muted-foreground" />

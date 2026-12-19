@@ -1,4 +1,4 @@
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useEffect, useRef, useState } from "react";
 import { useMutation, useQueryClient } from "@tanstack/react-query";
 import { z } from "zod";
@@ -337,6 +337,12 @@ function Onboarding() {
           <div className="flex items-center justify-between gap-3">
             <div className="text-sm text-[color:var(--ob-muted)]">מצב תצוגה</div>
             <ThemeToggle />
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <div className="text-sm text-[color:var(--ob-muted)]">עוזר AI לטיול</div>
+            <Link to="/ai-access" className="flex h-11 items-center gap-1 rounded-lg border border-border px-3 text-sm">
+              <Sparkles size={16} aria-hidden="true" /> חיבור AI
+            </Link>
           </div>
           {existingTrip?.share_token && (
             <div className="flex items-center justify-between gap-3">
