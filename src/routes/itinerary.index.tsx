@@ -704,6 +704,7 @@ function Itinerary() {
         open={importOpen}
         onOpenChange={setImportOpen}
         tripId={tripId}
+        getPrompt={() => generateAIPrompt(tripId, baseCurrency).then((r) => r.prompt)}
         days={days.map((d) => ({
           id: d.id,
           day_number: d.day_number,
