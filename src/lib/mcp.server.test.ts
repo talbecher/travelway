@@ -1,6 +1,6 @@
 // @ts-nocheck -- run with `bun test`
 import { describe, expect, test } from "bun:test";
-import { checkTokenWith, handleMcp, PROPOSAL_SAVED_HE, TOOLS, toolsForScopes } from "./mcp.server";
+import { checkTokenWith, handleMcp, PROPOSAL_SAVED_HE, proposalsInboxUrl, TOOLS, toolsForScopes } from "./mcp.server";
 import { openApiSpec } from "./openapi-spec";
 
 const TOKEN = "twpat_" + "A".repeat(43);
@@ -249,6 +249,7 @@ describe("tools/call forwarding", () => {
     expect(r.result.isError).toBe(false);
     expect(r.result.content[0].text).toBe(PROPOSAL_SAVED_HE(url));
     expect(r.result.content[0].text).toContain("ממתינה לאישור");
+    expect(r.result.content[0].text).toContain("https://travelway.lovable.app/proposals");
     expect(r.result.structuredContent.review_url).toBe(url);
     const { path, req: inner, body } = calls.dispatch[0];
     expect(path).toBe("/api/public/day-proposals");
@@ -358,5 +359,13 @@ describe("get_planning_brief", () => {
     expect(t.description).toContain("call get_planning_brief first");
     expect(t.description).toContain("At most 20 proposals can wait for approval");
     expect(t.description).toContain("ask the user to approve them in TravelWay");
+  });
+});
+
+describe("proposals inbox link", () => {
+  test("built from the review_url's own origin; nothing for a malformed url", () => {
+    expect(proposalsInboxUrl("https://travelway.lovable.app/item-proposals/x")).toBe("https://travelway.lovable.app/proposals");
+    expect(proposalsInboxUrl("not a url")).toBe(null);
+    expect(PROPOSAL_SAVED_HE("not a url")).not.toContain("/proposals");
   });
 });

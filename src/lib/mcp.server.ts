@@ -152,8 +152,22 @@ export function toolsForScopes(scopes: string[]): ToolDef[] {
 }
 
 // ---------- Hebrew texts ----------
-export const PROPOSAL_SAVED_HE = (url: string) =>
-  `ההצעה נשמרה וממתינה לאישור. שום דבר עוד לא השתנה. פתחו את הקישור כדי לבדוק ולאשר: ${url}`;
+/** The inbox lists every pending proposal of the trip and can approve them together. */
+export const proposalsInboxUrl = (reviewUrl: string): string | null => {
+  try {
+    return `${new URL(reviewUrl).origin}/proposals`;
+  } catch {
+    return null;
+  }
+};
+
+export const PROPOSAL_SAVED_HE = (url: string) => {
+  const inbox = proposalsInboxUrl(url);
+  return (
+    `ההצעה נשמרה וממתינה לאישור. שום דבר עוד לא השתנה. פתחו את הקישור כדי לבדוק ולאשר: ${url}` +
+    (inbox ? `\nאם שלחתם יותר מהצעה אחת, אפשר לראות ולאשר את כולן יחד כאן: ${inbox}` : "")
+  );
+};
 
 const ERROR_HE: Record<string, string> = {
   unauthorized: "החיבור לא תקף יותר. צרו טוקן חדש באפליקציה.",

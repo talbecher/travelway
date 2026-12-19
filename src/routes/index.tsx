@@ -7,6 +7,7 @@ import { useTrip, useExpenses, useDays, useRecs, useHotels, useTripIsActive } fr
 import { HayinuKanSheet } from "@/components/HayinuKanSheet";
 import { Button } from "@/components/ui/button";
 import { useActiveTripId } from "@/hooks/use-active-trip";
+import { usePendingProposals } from "@/hooks/use-pending-proposals";
 import { useActiveVersion } from "@/hooks/use-versions";
 import { supabase } from "@/integrations/supabase/client";
 import { todayLocal, daysBetween, hebDate, hebWeekday } from "@/lib/format";
@@ -370,6 +371,24 @@ function firstLocationPart(value: string | null | undefined): string | null {
 }
 
 
+/** Link to the proposals inbox; rendered only while something waits for approval. */
+function PendingProposalsLink({ tripId }: { tripId: string }) {
+  const n = usePendingProposals(tripId).data?.length ?? 0;
+  if (n <= 0) return null;
+  return (
+    <Link
+      to="/proposals"
+      className="flex min-h-11 w-full items-center gap-2 rounded-xl bg-card px-3 py-2.5 text-right shadow-sm"
+    >
+      <span className="inline-flex h-6 min-w-6 items-center justify-center rounded-full bg-primary px-1.5 text-xs font-bold text-primary-foreground">{n}</span>
+      <span className="min-w-0 flex-1 text-[13px] font-semibold leading-snug">
+        {n === 1 ? "הצעה אחת מהצ׳אט ממתינה לאישור" : `${n} הצעות מהצ׳אט ממתינות לאישור`}
+      </span>
+      <ChevronLeft size={16} className="shrink-0 text-muted-foreground" aria-hidden />
+    </Link>
+  );
+}
+
 /* ---------- page ---------- */
 
 function Home() {
@@ -607,6 +626,8 @@ function Home() {
           fallbackBackground={destinationTheme.heroGradient}
         />
 
+        <PendingProposalsLink tripId={trip.id} />
+
         {urgent && (
           <button
             type="button"
@@ -722,6 +743,8 @@ function Home() {
           tripId={trip.id}
           coverPath={"cover_photo_path" in trip && typeof trip.cover_photo_path === "string" ? trip.cover_photo_path : null}
         />
+
+        <PendingProposalsLink tripId={trip.id} />
 
         {urgent && (
           <button

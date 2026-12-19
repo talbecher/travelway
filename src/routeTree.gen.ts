@@ -18,6 +18,7 @@ import { Route as ItineraryRouteImport } from './routes/itinerary'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as PhrasebookRouteImport } from './routes/phrasebook'
 import { Route as PrivacyRouteImport } from './routes/privacy'
+import { Route as ProposalsRouteImport } from './routes/proposals'
 import { Route as RecommendationsRouteImport } from './routes/recommendations'
 import { Route as SummaryRouteImport } from './routes/summary'
 import { Route as TermsRouteImport } from './routes/terms'
@@ -85,6 +86,11 @@ const PhrasebookRoute = PhrasebookRouteImport.update({
 const PrivacyRoute = PrivacyRouteImport.update({
   id: '/privacy',
   path: '/privacy',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProposalsRoute = ProposalsRouteImport.update({
+  id: '/proposals',
+  path: '/proposals',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RecommendationsRoute = RecommendationsRouteImport.update({
@@ -218,6 +224,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/privacy': typeof PrivacyRoute
+  '/proposals': typeof ProposalsRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
@@ -251,6 +258,7 @@ export interface FileRoutesByTo {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/privacy': typeof PrivacyRoute
+  '/proposals': typeof ProposalsRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
@@ -286,6 +294,7 @@ export interface FileRoutesById {
   '/onboarding': typeof OnboardingRoute
   '/phrasebook': typeof PhrasebookRoute
   '/privacy': typeof PrivacyRoute
+  '/proposals': typeof ProposalsRoute
   '/recommendations': typeof RecommendationsRoute
   '/summary': typeof SummaryRoute
   '/terms': typeof TermsRoute
@@ -322,6 +331,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/privacy'
+    | '/proposals'
     | '/recommendations'
     | '/summary'
     | '/terms'
@@ -355,6 +365,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/privacy'
+    | '/proposals'
     | '/recommendations'
     | '/summary'
     | '/terms'
@@ -389,6 +400,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/phrasebook'
     | '/privacy'
+    | '/proposals'
     | '/recommendations'
     | '/summary'
     | '/terms'
@@ -424,6 +436,7 @@ export interface RootRouteChildren {
   OnboardingRoute: typeof OnboardingRoute
   PhrasebookRoute: typeof PhrasebookRoute
   PrivacyRoute: typeof PrivacyRoute
+  ProposalsRoute: typeof ProposalsRoute
   RecommendationsRoute: typeof RecommendationsRoute
   SummaryRoute: typeof SummaryRoute
   TermsRoute: typeof TermsRoute
@@ -510,6 +523,13 @@ declare module '@tanstack/react-router' {
       path: '/privacy'
       fullPath: '/privacy'
       preLoaderRoute: typeof PrivacyRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/proposals': {
+      id: '/proposals'
+      path: '/proposals'
+      fullPath: '/proposals'
+      preLoaderRoute: typeof ProposalsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/recommendations': {
@@ -700,6 +720,7 @@ const rootRouteChildren: RootRouteChildren = {
   OnboardingRoute: OnboardingRoute,
   PhrasebookRoute: PhrasebookRoute,
   PrivacyRoute: PrivacyRoute,
+  ProposalsRoute: ProposalsRoute,
   RecommendationsRoute: RecommendationsRoute,
   SummaryRoute: SummaryRoute,
   TermsRoute: TermsRoute,

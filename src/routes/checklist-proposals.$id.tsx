@@ -71,6 +71,7 @@ function Page() {
     } finally {
       setBusy(false);
       await qc.invalidateQueries({ queryKey: key });
+      await qc.invalidateQueries({ queryKey: ["pending-proposals"] });
     }
   }
 
