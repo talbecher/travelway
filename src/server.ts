@@ -2,7 +2,7 @@ import "./lib/error-capture";
 
 import { consumeLastCapturedError } from "./lib/error-capture";
 import { renderErrorPage } from "./lib/error-page";
-import { guardConsentFraming } from "./lib/frame-guard";
+import { isOAuthConsentPath } from "./lib/legal";
 
 type ServerEntry = {
   fetch: (request: Request, env: unknown, ctx: unknown) => Promise<Response> | Response;
@@ -43,6 +43,20 @@ function isH3SwallowedErrorBody(body: string): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Clickjacking guard for the OAuth consent page only: no site may frame /oauth/authorize, so an
+ * "אשר" click cannot be tricked out of the user. Every other path keeps its headers unchanged
+ * (Lovable's preview runs the app inside an iframe).
+ */
+function guardConsentFraming(pathname: string, response: Response): Response {
+  if (!isOAuthConsentPath(pathname)) return response;
+  const headers = new Headers(response.headers);
+  headers.set("x-frame-options", "DENY");
+  const csp = headers.get("content-security-policy");
+  headers.set("content-security-policy", csp ? `${csp}; frame-ancestors 'none'` : "frame-ancestors 'none'");
+  return new Response(response.body, { status: response.status, statusText: response.statusText, headers });
 }
 
 async function handle(request: Request, env: unknown, ctx: unknown): Promise<Response> {
