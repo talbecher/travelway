@@ -47,6 +47,12 @@ function isH3SwallowedErrorBody(body: string): boolean {
 export default {
   async fetch(request: Request, env: unknown, ctx: unknown) {
     try {
+      // OAuth metadata for the MCP connector (RFC 9728 / RFC 8414), answered before TanStack.
+      if (new URL(request.url).pathname.startsWith("/.well-known/oauth-")) {
+        const { handleWellKnown } = await import("./lib/oauth.server");
+        const doc = handleWellKnown(request);
+        if (doc) return doc;
+      }
       const handler = await getServerEntry();
       const response = await handler.fetch(request, env, ctx);
       return await normalizeCatastrophicSsrResponse(response);
