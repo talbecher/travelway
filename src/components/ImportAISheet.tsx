@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useServerFn } from "@tanstack/react-start";
 import { toast } from "sonner";
 import { Check } from "lucide-react";
@@ -26,6 +26,9 @@ import {
 } from "@/lib/ai-import";
 import { createDaySnapshot, defaultSnapshotName, pruneSnapshots } from "@/hooks/use-day-snapshots";
 import { generateRecsPrompt } from "@/lib/export-to-ai";
+import { skippedNoteHe } from "@/lib/ai-json";
+import { AI_CHAT_TARGETS, groupEntriesByDay, IMPORT_SHEET_HEADER, IMPORT_STEPS, stopsCountHe } from "@/lib/ai-import-steps";
+import { hebDate } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
 import { isRecPlaceDuplicateError, REC_DUPLICATE_MESSAGE } from "@/lib/rec-duplicate";
 
@@ -49,6 +52,7 @@ export function ImportAISheet({
   mode = "full",
   fixedDayNumber,
   existingRecNames = [],
+  getPrompt,
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -57,6 +61,8 @@ export function ImportAISheet({
   mode?: "full" | "day" | "recs";
   fixedDayNumber?: number;
   existingRecNames?: string[];
+  /** Builds the request copied in step 1. Defaults to the recommendations request. */
+  getPrompt?: () => Promise<string>;
 }) {
   const qc = useQueryClient();
   const matchRec = useServerFn(matchNewRecommendation);
@@ -68,9 +74,9 @@ export function ImportAISheet({
   const [recSel, setRecSel] = useState<boolean[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(0);
+  const [skippedNotes, setSkippedNotes] = useState<string[]>([]);
   const [enrich, setEnrich] = useState(true);
   const [busy, setBusy] = useState(false);
-  const [copyingPrompt, setCopyingPrompt] = useState(false);
   const [promptCopied, setPromptCopied] = useState(false);
   const [tab, setTab] = useState<"itinerary" | "recs">(mode === "recs" ? "recs" : "itinerary");
   const [dupInfo, setDupInfo] = useState<DupInfo[]>([]);
@@ -150,8 +156,10 @@ export function ImportAISheet({
     setLoadError(null);
     const allowed =
       mode === "day" && fixedDayNumber != null ? [fixedDayNumber] : days.map((d) => d.day_number);
-    const res = parseAIResponse(text, allowed);
+    const dayByDate = Object.fromEntries(days.map((d) => [d.date, d.day_number]));
+    const res = parseAIResponse(text, allowed, { dayByDate, loose: true });
     setSkipped(res.skipped);
+    setSkippedNotes(skippedNoteHe(res.skippedBy));
     if (res.error) {
       setError(res.error);
       setEntries([]);
@@ -451,69 +459,92 @@ export function ImportAISheet({
     }
   }
 
-  async function handleCopyPrompt() {
-    if (copyingPrompt) return;
-    setCopyingPrompt(true);
-    try {
-      const prompt = await generateRecsPrompt(tripId);
-      await navigator.clipboard.writeText(prompt);
-      setPromptCopied(true);
-      toast.success("הבקשה הועתקה");
-    } catch (e) {
-      console.error("[ImportAISheet] copy prompt failed", e);
-      toast.error("ההעתקה נכשלה");
-    } finally {
-      setCopyingPrompt(false);
-    }
+  // Prepared when the sheet opens, so a tap copies at once (clipboard needs the tap's gesture).
+  const promptQuery = useQuery({
+    queryKey: ["ai-import-prompt", mode, tripId, days.map((d) => d.id).join(",")],
+    queryFn: () => (getPrompt ? getPrompt() : generateRecsPrompt(tripId)),
+    enabled: open && !!tripId,
+    staleTime: 30_000,
+  });
+
+  function copyPrompt(openUrl?: string) {
+    const prompt = promptQuery.data;
+    if (!prompt) return;
+    navigator.clipboard
+      .writeText(prompt)
+      .then(() => {
+        setPromptCopied(true);
+        toast.success(IMPORT_STEPS.copied);
+      })
+      .catch((e) => {
+        console.error("[ImportAISheet] copy prompt failed", e);
+        toast.error(IMPORT_STEPS.copyFailed);
+      });
+    if (openUrl) window.open(openUrl, "_blank", "noopener");
   }
+
+  const dayGroups = useMemo(() => groupEntriesByDay(entries, days, hebDate), [entries, days]);
+  const header = IMPORT_SHEET_HEADER[mode];
 
   const hasResults = entries.length > 0 || recs.length > 0;
 
   return (
     <BottomSheet open={open} onOpenChange={onOpenChange}>
       <div className="pb-2 text-right">
-        {mode === "recs" ? (
-          <>
-            <div className="text-lg font-semibold">המלצות בעזרת ChatGPT / Claude</div>
-            <div className="text-[13px] text-muted-foreground mt-0.5">
-              העתיקו את הבקשה לשירות ה־AI שלכם וחזרו לכאן עם התשובה. המקומות יישמרו בהמלצות; תוכלו להוסיף אותם למסלול בהמשך
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="text-lg font-semibold">📥 ייבא תשובה מ-AI</div>
-            <div className="text-[13px] text-muted-foreground mt-0.5">
-              הדבק את כל התשובה של ChatGPT / Claude — נזהה את בלוק ה-JSON אוטומטית
-            </div>
-          </>
-        )}
+        <div className="text-lg font-semibold">{header.title}</div>
+        <div className="text-[13px] text-muted-foreground mt-0.5">{header.subtitle}</div>
 
         {!hasResults && (
           <>
-            {mode === "recs" && (
+            <div className="mt-4 text-[14px] font-medium">{IMPORT_STEPS.copy}</div>
+            <div className="mt-0.5 text-[12px] text-muted-foreground">{IMPORT_STEPS.copyHint}</div>
+            {promptQuery.isError ? (
+              <div role="alert" className="mt-2 text-[13px] text-[color:var(--accent-2)]">
+                {IMPORT_STEPS.promptFailed}{" "}
+                <button type="button" className="underline" onClick={() => void promptQuery.refetch()}>
+                  נסו שוב
+                </button>
+              </div>
+            ) : (
               <>
-                <div className="mt-4 text-[14px] font-medium">1. העתיקו בקשה ל־ChatGPT / Claude</div>
+                <div className="mt-2 grid grid-cols-3 gap-2">
+                  {AI_CHAT_TARGETS.map((t) => (
+                    <button
+                      key={t.url}
+                      type="button"
+                      onClick={() => copyPrompt(t.url)}
+                      disabled={!promptQuery.data}
+                      className="h-12 rounded-xl bg-[color:var(--accent)] text-white font-medium text-[14px] disabled:opacity-50"
+                    >
+                      {promptQuery.data ? `${t.label} ↗` : IMPORT_STEPS.preparing}
+                    </button>
+                  ))}
+                </div>
                 <button
                   type="button"
-                  onClick={handleCopyPrompt}
-                  disabled={copyingPrompt}
-                  className="mt-2 w-full h-12 rounded-xl border border-border bg-card font-medium text-[14px] disabled:opacity-50"
+                  onClick={() => copyPrompt()}
+                  disabled={!promptQuery.data}
+                  className="mt-2 h-11 w-full rounded-xl border border-border bg-card text-[13px] disabled:opacity-50"
                 >
-                  {copyingPrompt ? "מכין בקשה…" : promptCopied ? "✅ הועתק — אפשר להעתיק שוב" : "📋 העתק בקשה מוכנה"}
+                  {promptCopied ? IMPORT_STEPS.copied : IMPORT_STEPS.copyOnly}
                 </button>
-                <div className="mt-4 text-[14px] font-medium">2. הדביקו את התשובה שקיבלתם</div>
               </>
             )}
+
+            <div className="mt-4 text-[14px] font-medium">{IMPORT_STEPS.send}</div>
+            <div className="mt-0.5 text-[12px] text-muted-foreground">{IMPORT_STEPS.sendHint}</div>
+
+            <div className="mt-4 text-[14px] font-medium">{IMPORT_STEPS.paste}</div>
             <textarea
-              dir="ltr"
+              dir="auto"
               value={text}
               onChange={(e) => {
                 setText(e.target.value);
                 resetDupState();
               }}
-              placeholder={mode === "recs" ? "הדביקו כאן את כל התשובה" : '{"version":1,"itinerary":[...],"recommendations":[...]}'}
-              aria-label={mode === "recs" ? "התשובה שקיבלתם" : undefined}
-              className={(mode === "recs" ? "mt-2" : "mt-3") + " w-full h-44 rounded-xl bg-[color:var(--surface-2)] border border-border p-3 text-[12px] outline-none" + (mode === "recs" ? "" : " font-mono")}
+              placeholder={IMPORT_STEPS.placeholder}
+              aria-label={IMPORT_STEPS.paste}
+              className="mt-2 w-full h-44 rounded-xl bg-[color:var(--surface-2)] border border-border p-3 text-[13px] outline-none"
             />
             {error && (
               <div className="mt-2 text-[13px] text-[color:var(--accent-2)]">{error}</div>
@@ -527,7 +558,7 @@ export function ImportAISheet({
               disabled={!text.trim() || loadingDay}
               className="mt-3 w-full h-12 rounded-xl bg-[color:var(--accent)] text-white font-medium text-[14px] disabled:opacity-50"
             >
-              {loadingDay ? "בודק את תחנות היום…" : loadError ? "נסה שוב" : "בדוק ותצוגה מקדימה"}
+              {loadingDay ? "בודק את תחנות היום…" : loadError ? "נסה שוב" : IMPORT_STEPS.check}
             </button>
           </>
         )}
@@ -628,56 +659,65 @@ export function ImportAISheet({
                     לא נמצאו פעילויות מסלול בתשובה
                   </div>
                 ) : (
-                  entries.map((e, i) => (
-                    <label
-                      key={`${e.day_number}-${i}`}
-                      className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-3"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={!!entrySel[i]}
-                        onChange={(ev) =>
-                          setEntrySel((s) => s.map((v, j) => (j === i ? ev.target.checked : v)))
-                        }
-                        className="mt-1 w-4 h-4 shrink-0"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="flex items-center gap-2 flex-wrap">
-                          <span>{e.icon_emoji ?? defaultIcon(e.entry_type)}</span>
-                          <span className="font-medium text-[14px]">{e.title}</span>
-                          {e.time_of_day ? (
-                            <span className="rounded-full bg-[color:var(--surface-2)] text-[11px] px-2 py-0.5">
-                              {e.time_of_day}
+                  dayGroups.map((g) => (
+                    <section key={g.day_number} aria-label={g.label} className="space-y-2">
+                      <div className="sticky top-0 z-[1] flex items-baseline justify-between gap-2 bg-surface py-1">
+                        <span className="text-[13px] font-semibold">{g.label}</span>
+                        <span className="text-[12px] text-muted-foreground">{stopsCountHe(g.items.length)}</span>
+                      </div>
+                      {g.items.map(({ entry: e, index: i }) => (
+                      <label
+                        key={`${e.day_number}-${i}`}
+                        className="flex items-start gap-2.5 rounded-xl border border-border bg-card p-3"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={!!entrySel[i]}
+                          onChange={(ev) =>
+                            setEntrySel((s) => s.map((v, j) => (j === i ? ev.target.checked : v)))
+                          }
+                          className="mt-1 w-4 h-4 shrink-0"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="flex items-center gap-2 flex-wrap">
+                            <span>{e.icon_emoji ?? defaultIcon(e.entry_type)}</span>
+                            <span className="font-medium text-[14px]">{e.title}</span>
+                            {e.time_of_day ? (
+                              <span className="rounded-full bg-[color:var(--surface-2)] text-[11px] px-2 py-0.5">
+                                {e.time_of_day}
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-[color:var(--surface-2)] text-[11px] px-2 py-0.5 text-muted-foreground">
+                                ללא שעה
+                              </span>
+                            )}
+                          </span>
+                          {e.location_name && (
+                            <span className="block text-[12px] text-muted-foreground mt-0.5">
+                              📍 {e.location_name}
                             </span>
-                          ) : (
-                            <span className="rounded-full bg-[color:var(--surface-2)] text-[11px] px-2 py-0.5 text-muted-foreground">
-                              ללא שעה
+                          )}
+                          {dupInfo[i]?.exact && (
+                            <span className="block text-[12px] font-medium text-[color:var(--accent-2)] mt-0.5">
+                              {dupInfo[i]!.exact === "existing"
+                                ? replaceMode ? "כבר קיים בתחנה שנשמרת" : "כבר קיים ביום"
+                                : "מופיע פעמיים בייבוא"}
+                            </span>
+                          )}
+                          {dupInfo[i]?.otherTime && (
+                            <span className="block text-[12px] text-muted-foreground mt-0.5">
+                              ⚠️ שם זהה קיים בשעה אחרת
+                            </span>
+                          )}
+                          {e.description && (
+                            <span className="block text-[12px] text-muted-foreground mt-0.5 line-clamp-2">
+                              💬 {e.description}
                             </span>
                           )}
                         </span>
-                        <span className="block text-[12px] text-muted-foreground mt-0.5">
-                          {dayLabel(e.day_number)}
-                          {e.location_name ? ` · ${e.location_name}` : ""}
-                        </span>
-                        {dupInfo[i]?.exact && (
-                          <span className="block text-[12px] font-medium text-[color:var(--accent-2)] mt-0.5">
-                            {dupInfo[i]!.exact === "existing"
-                              ? replaceMode ? "כבר קיים בתחנה שנשמרת" : "כבר קיים ביום"
-                              : "מופיע פעמיים בייבוא"}
-                          </span>
-                        )}
-                        {dupInfo[i]?.otherTime && (
-                          <span className="block text-[12px] text-muted-foreground mt-0.5">
-                            ⚠️ שם זהה קיים בשעה אחרת
-                          </span>
-                        )}
-                        {e.description && (
-                          <span className="block text-[12px] text-muted-foreground mt-0.5 line-clamp-2">
-                            💬 {e.description}
-                          </span>
-                        )}
-                      </span>
-                    </label>
+                      </label>
+                      ))}
+                    </section>
                   ))
                 ))}
 
@@ -736,7 +776,7 @@ export function ImportAISheet({
 
             {skipped > 0 && (
               <div className="mt-2 text-[12px] text-muted-foreground">
-                {skipped} פריטים דולגו (פורמט לא תקין או יום שאינו קיים)
+                {skippedNotes.join(" ")}
               </div>
             )}
 

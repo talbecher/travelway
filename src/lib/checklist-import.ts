@@ -1,4 +1,5 @@
-import { extractJsonBlock, normalizeEntryName } from "@/lib/ai-import";
+import { normalizeEntryName } from "@/lib/ai-import";
+import { JSON_ERROR_HE, pickJson } from "@/lib/ai-json";
 import {
   CHECKLIST_CATEGORIES,
   CHECKLIST_PRIORITIES,
@@ -50,17 +51,19 @@ export function isValidIsoDate(s: string): boolean {
 }
 
 export function parseChecklistImport(raw: string): ChecklistParseResult {
-  const block = extractJsonBlock(raw);
-  if (!block) return { rows: [], error: "לא נמצא בלוק JSON תקין בטקסט שהודבק" };
-  let json: unknown;
-  try {
-    json = JSON.parse(block);
-  } catch {
-    return { rows: [], error: "ה-JSON שהודבק אינו תקין" };
+  // The usual {"checklist": [...]} or a root array of tasks.
+  const listOf = (v: unknown): unknown[] | null => {
+    if (Array.isArray(v)) return v.length && v.every((x) => x && typeof x === "object" && "title" in x) ? v : null;
+    const l = (v as { checklist?: unknown })?.checklist;
+    return Array.isArray(l) ? l : null;
+  };
+  const picked = pickJson(raw, (v) => listOf(v) !== null);
+  if (!picked.ok) {
+    const anyJson = picked.error === "not_found" && pickJson(raw, () => true).ok;
+    return { rows: [], error: anyJson ? JSON_ERROR_HE.format : JSON_ERROR_HE[picked.error] };
   }
-  const list = (json as { checklist?: unknown })?.checklist;
-  if (!Array.isArray(list)) return { rows: [], error: "חסר מערך checklist ב-JSON" };
-  if (!list.length) return { rows: [], error: "לא נמצאו משימות ב-JSON" };
+  const list = listOf(picked.value)!;
+  if (!list.length) return { rows: [], error: "לא מצאנו בתשובה משימות לייבוא." };
 
   const rows = list.map((item, index): ChecklistImportRow => {
     const errors: string[] = [];
