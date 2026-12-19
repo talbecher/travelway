@@ -1983,6 +1983,7 @@ function DayDetail() {
           tripId={tripId}
           mode="day"
           fixedDayNumber={day.day_number}
+          getPrompt={() => generateDayAIPrompt(tripId, dayId, baseCurrency).then((r) => r.prompt)}
           days={[{
             id: day.id,
             day_number: day.day_number,
