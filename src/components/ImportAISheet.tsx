@@ -31,6 +31,22 @@ import { AI_CHAT_TARGETS, groupEntriesByDay, IMPORT_SHEET_HEADER, IMPORT_STEPS, 
 import { hebDate } from "@/lib/format";
 import { supabase } from "@/integrations/supabase/client";
 import { isRecPlaceDuplicateError, REC_DUPLICATE_MESSAGE } from "@/lib/rec-duplicate";
+import { savedPlaceMap, type SavedPlaceRec } from "@/lib/saved-place-link";
+
+/** This trip's saved places, for saved_place_id in the answer (only these ids can link). */
+async function fetchTripSavedPlaces(tripId: string): Promise<SavedPlaceRec[]> {
+  const { data, error } = await supabase
+    .from("recommendations")
+    .select("id, name, city, latitude, longitude, google_maps_url")
+    .eq("trip_id", tripId);
+  if (error) throw error;
+  return (data ?? []).map((r) => ({
+    id: r.id, name: r.name, city: r.city,
+    latitude: r.latitude == null ? null : Number(r.latitude),
+    longitude: r.longitude == null ? null : Number(r.longitude),
+    google_maps_url: r.google_maps_url,
+  }));
+}
 
 async function fetchDayEntries(dayId: string) {
   const { data, error } = await supabase
@@ -53,6 +69,7 @@ export function ImportAISheet({
   fixedDayNumber,
   existingRecNames = [],
   getPrompt,
+  promptKey = "default",
 }: {
   open: boolean;
   onOpenChange: (o: boolean) => void;
@@ -63,6 +80,8 @@ export function ImportAISheet({
   existingRecNames?: string[];
   /** Builds the request copied in step 1. Defaults to the recommendations request. */
   getPrompt?: () => Promise<string>;
+  /** Separates the cached request of sheets that share a mode (e.g. the first-plan brief). */
+  promptKey?: string;
 }) {
   const qc = useQueryClient();
   const matchRec = useServerFn(matchNewRecommendation);
@@ -320,7 +339,8 @@ export function ImportAISheet({
     setApplyNotice(null);
     try {
       if (!pendingRef.current) {
-        const rows = await prepareReplaceRows(selectedEntries);
+        const places = savedPlaceMap(await fetchTripSavedPlaces(tripId));
+        const rows = await prepareReplaceRows(selectedEntries, undefined, places);
         if (req !== reqRef.current) return;
         pendingRef.current = { requestId: crypto.randomUUID(), fingerprint: confirm.prep.fingerprint, rows };
       }
@@ -424,7 +444,8 @@ export function ImportAISheet({
         }
       }
 
-      const addedEntries = await applyEntries(selectedEntries, dayIdByNumber);
+      const places = selectedEntries.some((e) => e.saved_place_id) ? savedPlaceMap(await fetchTripSavedPlaces(tripId)) : undefined;
+      const addedEntries = await applyEntries(selectedEntries, dayIdByNumber, undefined, places);
       entriesSaved = addedEntries;
       const addedRecs = await applyRecs(tripId, selectedRecs, enrich ? recommendationLookup : undefined);
 
@@ -461,7 +482,7 @@ export function ImportAISheet({
 
   // Prepared when the sheet opens, so a tap copies at once (clipboard needs the tap's gesture).
   const promptQuery = useQuery({
-    queryKey: ["ai-import-prompt", mode, tripId, days.map((d) => d.id).join(",")],
+    queryKey: ["ai-import-prompt", mode, promptKey, tripId, days.map((d) => d.id).join(",")],
     queryFn: () => (getPrompt ? getPrompt() : generateRecsPrompt(tripId)),
     enabled: open && !!tripId,
     staleTime: 30_000,

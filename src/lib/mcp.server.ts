@@ -6,6 +6,7 @@
 // API logic is duplicated here. Proposals change nothing until the user approves them in the app.
 import { openApiSpec } from "./openapi-spec";
 import { resourceMetadataUrl } from "./oauth";
+import { briefStats, generatePlanningBrief, type BriefInput, type TravelerProfile } from "./planning-brief";
 
 const TOKEN_RE = /^twpat_[A-Za-z0-9_-]{43}$/;
 const MAX_BODY = 256 * 1024;
@@ -19,6 +20,7 @@ const INSTRUCTIONS = [
   "TravelWay trip planner. Read the trip with get_trip or get_trip_section before proposing changes.",
   "Every propose_* tool only saves a proposal: nothing changes until the user opens review_url and approves it in TravelWay. Always show the user the review_url.",
   "Never invent coordinates or Google Maps links: copy them from the trip context, or use source_saved_place_id for a saved place.",
+  "To build a first itinerary: call get_planning_brief first, ask its questions if information is missing, then send propose_day_plan for each empty day, with source_saved_place_id for saved places.",
   "The user writes in Hebrew; answer in Hebrew.",
 ].join("\n");
 
@@ -32,6 +34,11 @@ export type McpDeps = {
   checkToken: (raw: string) => Promise<TokenCheck>;
   /** Runs the existing public API handler for this path with the given internal Request. */
   dispatch: (path: ToolPath, request: Request) => Promise<Response>;
+  /**
+   * The traveler profile of a trip, read by id. Called only with the trip id that the
+   * already-authorized trip-context answer returned (never with a caller-supplied id).
+   */
+  readProfile?: (tripId: string) => Promise<TravelerProfile | null>;
 };
 
 type ToolPath =
@@ -74,7 +81,18 @@ const ctxProps = (names: string[]) =>
 const READ = { readOnlyHint: true, destructiveHint: false, idempotentHint: true, openWorldHint: false };
 const PROPOSE = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
 
+export const PLANNING_BRIEF_TOOL = "get_planning_brief";
+
 export const TOOLS: ToolDef[] = [
+  {
+    name: PLANNING_BRIEF_TOOL,
+    title: "Planning brief for a first itinerary",
+    description:
+      "Start here to plan a first itinerary. Returns a ready brief: the days with their cities (from city_label or the hotel of that night), hotels, flights, the traveler profile, saved places by city with their ids and coordinates, and the fixed days (days that already have stops: do not replace them, plan around them). Then send propose_day_plan for each empty day, with source_saved_place_id for saved places. If cities, order or hotels are missing, ask the user up to 5 questions first.",
+    path: "/api/public/trip-context", method: "GET", anyScope: ["read"], query: ["trip_id"],
+    inputSchema: { type: "object", additionalProperties: false, properties: ctxProps(["trip_id"]) },
+    annotations: { title: "Planning brief for a first itinerary", ...READ },
+  },
   {
     name: "get_trip",
     title: "Read the whole trip",
@@ -98,7 +116,7 @@ export const TOOLS: ToolDef[] = [
   {
     name: "propose_day_plan",
     title: "Propose a new plan for one day",
-    description: `${post("/api/public/day-proposals").summary}. ${post("/api/public/day-proposals").description}`,
+    description: `${post("/api/public/day-proposals").summary}. ${post("/api/public/day-proposals").description} For a first itinerary call get_planning_brief first and propose only its empty days, one proposal per day. At most 20 proposals can wait for approval at once: on a trip longer than 20 days send a batch of up to 15 days, ask the user to approve them in TravelWay, and only then send the next batch.`,
     path: "/api/public/day-proposals", method: "POST", anyScope: ["propose_day"],
     inputSchema: bodySchema("/api/public/day-proposals"),
     annotations: { title: "Propose a new plan for one day", ...PROPOSE, idempotentHint: false },
@@ -261,6 +279,7 @@ async function callTool(request: Request, m: Rpc, raw: string, scopes: string[],
 
   const origin = new URL(request.url).origin;
   const headers: Record<string, string> = { authorization: `Bearer ${raw}` };
+  if (tool.name === PLANNING_BRIEF_TOOL) return planningBrief(m.id, origin, headers, args as Record<string, unknown>, deps);
   let inner: Request;
   if (tool.method === "GET") {
     const qs = new URLSearchParams();
@@ -300,6 +319,88 @@ async function callTool(request: Request, m: Rpc, raw: string, scopes: string[],
   return rpcResult(m.id, { content: [{ type: "text", text: JSON.stringify(data) }], structuredContent: data, isError: false });
 }
 
+// ---------- get_planning_brief ----------
+type Json = Record<string, unknown>;
+const PAGE_LIMIT = 200;
+const MAX_PAGES = 5;
+
+/**
+ * Builds the planning brief from the existing trip-context API only (which keeps doing all the
+ * authorization), plus the traveler profile of the trip id that API answered with.
+ */
+async function planningBrief(id: Rpc["id"], origin: string, headers: Record<string, string>, args: Record<string, unknown>, deps: McpDeps) {
+  for (const [k, v] of Object.entries(args)) {
+    if (v === undefined || v === null) continue;
+    if (k !== "trip_id" || typeof v !== "string") return toolError(id, "bad_request");
+  }
+  const tripParam = typeof args.trip_id === "string" ? args.trip_id : null;
+  const get = async (q: Record<string, string>): Promise<{ ok: true; data: Json } | { ok: false; code: string; status: number }> => {
+    const qs = new URLSearchParams({ ...(tripParam ? { trip_id: tripParam } : {}), ...q }).toString();
+    const res = await deps.dispatch("/api/public/trip-context", new Request(`${origin}/api/public/trip-context${qs ? `?${qs}` : ""}`, { method: "GET", headers }));
+    let data: unknown = null;
+    try { data = await res.json(); } catch { data = null; }
+    const obj = data && typeof data === "object" && !Array.isArray(data) ? (data as Json) : null;
+    if (!res.ok || !obj) return { ok: false, code: typeof obj?.error === "string" ? obj.error : "server_error", status: res.status };
+    return { ok: true, data: obj };
+  };
+  const pages = async (section: string): Promise<Json[] | { code: string; status: number }> => {
+    const out: Json[] = [];
+    let cursor: string | null = null;
+    for (let i = 0; i < MAX_PAGES; i++) {
+      const r = await get({ section, limit: String(PAGE_LIMIT), ...(cursor ? { cursor } : {}) });
+      if (!r.ok) return { code: r.code, status: r.status };
+      out.push(...((r.data.items as Json[] | undefined) ?? []));
+      cursor = ((r.data.pagination as Json | undefined)?.next_cursor as string | null | undefined) ?? null;
+      if (!cursor) break;
+    }
+    return out;
+  };
+
+  const full = await get({});
+  if (!full.ok) return toolError(id, full.code, full.status);
+  const f = full.data;
+  const trip = (f.trip ?? {}) as Json;
+  const daysRaw = (f.itinerary_days as Json[] | undefined) ?? [];
+  const hotelsBlock = (f.hotels ?? {}) as Json;
+  let hotels = (hotelsBlock.items as Json[] | undefined) ?? [];
+  if (hotelsBlock.items_included === false) {
+    const h = await pages("hotels");
+    if (!Array.isArray(h)) return toolError(id, h.code, h.status);
+    hotels = h;
+  }
+  const places = await pages("saved_places");
+  if (!Array.isArray(places)) return toolError(id, places.code, places.status);
+  const itemsIncluded = (f.itinerary_items as Json | undefined)?.items_included === true;
+  const profile = deps.readProfile && typeof trip.id === "string" ? await deps.readProfile(trip.id) : null;
+
+  const str = (v: unknown) => (typeof v === "string" ? v : null);
+  const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? v : v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+  const input: BriefInput = {
+    trip: {
+      ...(profile ?? {}),
+      destination: str(trip.destination), start_date: str(trip.start_date), end_date: str(trip.end_date),
+      num_travelers: num(trip.num_travelers),
+    },
+    days: daysRaw.map((d) => ({ day_number: Number(d.day_number), date: String(d.date), city_label: str(d.city) })),
+    entries: itemsIncluded
+      ? daysRaw.flatMap((d) => ((d.items as Json[] | undefined) ?? []).map((e) => ({
+          date: String(d.date), entry_type: String(e.type ?? ""), title: String(e.title ?? ""), time_of_day: str(e.time_of_day),
+        })))
+      : [],
+    ...(itemsIncluded ? {} : { entryCountByDate: Object.fromEntries(daysRaw.map((d) => [String(d.date), Number(d.item_count ?? 0)])) }),
+    hotels: hotels.map((h) => ({ name: String(h.name ?? ""), city: str(h.city), checkin_date: str(h.checkin_date), checkout_date: str(h.checkout_date) })),
+    places: places.map((p) => ({
+      id: String(p.id), name: String(p.name ?? ""), type: str(p.type), city: str(p.city), latitude: num(p.latitude), longitude: num(p.longitude),
+    })),
+  };
+  const brief = generatePlanningBrief(input, "mcp");
+  return rpcResult(id, {
+    content: [{ type: "text", text: brief }],
+    structuredContent: { trip_id: trip.id ?? null, brief, stats: briefStats(input) },
+    isError: false,
+  });
+}
+
 function toolError(id: Rpc["id"], code: string, status?: number) {
   return rpcResult(id, {
     content: [{ type: "text", text: `${errorTextHe(code)} (${code})` }],
@@ -329,6 +430,12 @@ export async function checkTokenWith(db: TokenDb, hash: string): Promise<TokenCh
 }
 
 const defaultDeps: McpDeps = {
+  async readProfile(tripId) {
+    const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
+    const { data, error } = await supabaseAdmin.from("trips")
+      .select("travel_pace,travel_interests,food_budget,travel_notes").eq("id", tripId).maybeSingle();
+    return error || !data ? null : data;
+  },
   async checkToken(raw) {
     const { hashToken } = await import("./trip-context.server");
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
