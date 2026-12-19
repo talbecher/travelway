@@ -29,7 +29,10 @@ import { Route as ItemProposalsIdRouteImport } from './routes/item-proposals.$id
 import { Route as ItineraryIndexRouteImport } from './routes/itinerary.index'
 import { Route as ItineraryDayIdRouteImport } from './routes/itinerary.$dayId'
 import { Route as JoinTokenRouteImport } from './routes/join.$token'
+import { Route as OauthAuthorizeRouteImport } from './routes/oauth.authorize'
 import { Route as SummaryReviewRouteImport } from './routes/summary_.review'
+import { Route as ApiOauthRegisterRouteImport } from './routes/api/oauth/register'
+import { Route as ApiOauthTokenRouteImport } from './routes/api/oauth/token'
 import { Route as ApiPublicChecklistProposalsRouteImport } from './routes/api/public/checklist-proposals'
 import { Route as ApiPublicDayProposalsRouteImport } from './routes/api/public/day-proposals'
 import { Route as ApiPublicDocumentProposalsRouteImport } from './routes/api/public/document-proposals'
@@ -139,9 +142,24 @@ const JoinTokenRoute = JoinTokenRouteImport.update({
   path: '/join/$token',
   getParentRoute: () => rootRouteImport,
 } as any)
+const OauthAuthorizeRoute = OauthAuthorizeRouteImport.update({
+  id: '/oauth/authorize',
+  path: '/oauth/authorize',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SummaryReviewRoute = SummaryReviewRouteImport.update({
   id: '/summary_/review',
   path: '/summary/review',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOauthRegisterRoute = ApiOauthRegisterRouteImport.update({
+  id: '/api/oauth/register',
+  path: '/api/oauth/register',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ApiOauthTokenRoute = ApiOauthTokenRouteImport.update({
+  id: '/api/oauth/token',
+  path: '/api/oauth/token',
   getParentRoute: () => rootRouteImport,
 } as any)
 const ApiPublicChecklistProposalsRoute =
@@ -210,8 +228,11 @@ export interface FileRoutesByFullPath {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/summary/review': typeof SummaryReviewRoute
   '/itinerary/': typeof ItineraryIndexRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
   '/api/public/document-proposals': typeof ApiPublicDocumentProposalsRoute
@@ -240,8 +261,11 @@ export interface FileRoutesByTo {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/summary/review': typeof SummaryReviewRoute
   '/itinerary': typeof ItineraryIndexRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
   '/api/public/document-proposals': typeof ApiPublicDocumentProposalsRoute
@@ -272,8 +296,11 @@ export interface FileRoutesById {
   '/item-proposals/$id': typeof ItemProposalsIdRoute
   '/itinerary/$dayId': typeof ItineraryDayIdRoute
   '/join/$token': typeof JoinTokenRoute
+  '/oauth/authorize': typeof OauthAuthorizeRoute
   '/summary_/review': typeof SummaryReviewRoute
   '/itinerary/': typeof ItineraryIndexRoute
+  '/api/oauth/register': typeof ApiOauthRegisterRoute
+  '/api/oauth/token': typeof ApiOauthTokenRoute
   '/api/public/checklist-proposals': typeof ApiPublicChecklistProposalsRoute
   '/api/public/day-proposals': typeof ApiPublicDayProposalsRoute
   '/api/public/document-proposals': typeof ApiPublicDocumentProposalsRoute
@@ -305,8 +332,11 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/summary/review'
     | '/itinerary/'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
     | '/api/public/document-proposals'
@@ -335,8 +365,11 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/summary/review'
     | '/itinerary'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
     | '/api/public/document-proposals'
@@ -366,8 +399,11 @@ export interface FileRouteTypes {
     | '/item-proposals/$id'
     | '/itinerary/$dayId'
     | '/join/$token'
+    | '/oauth/authorize'
     | '/summary_/review'
     | '/itinerary/'
+    | '/api/oauth/register'
+    | '/api/oauth/token'
     | '/api/public/checklist-proposals'
     | '/api/public/day-proposals'
     | '/api/public/document-proposals'
@@ -397,7 +433,10 @@ export interface RootRouteChildren {
   DocumentProposalsIdRoute: typeof DocumentProposalsIdRoute
   ItemProposalsIdRoute: typeof ItemProposalsIdRoute
   JoinTokenRoute: typeof JoinTokenRoute
+  OauthAuthorizeRoute: typeof OauthAuthorizeRoute
   SummaryReviewRoute: typeof SummaryReviewRoute
+  ApiOauthRegisterRoute: typeof ApiOauthRegisterRoute
+  ApiOauthTokenRoute: typeof ApiOauthTokenRoute
   ApiPublicChecklistProposalsRoute: typeof ApiPublicChecklistProposalsRoute
   ApiPublicDayProposalsRoute: typeof ApiPublicDayProposalsRoute
   ApiPublicDocumentProposalsRoute: typeof ApiPublicDocumentProposalsRoute
@@ -550,11 +589,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof JoinTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/oauth/authorize': {
+      id: '/oauth/authorize'
+      path: '/oauth/authorize'
+      fullPath: '/oauth/authorize'
+      preLoaderRoute: typeof OauthAuthorizeRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/summary_/review': {
       id: '/summary_/review'
       path: '/summary/review'
       fullPath: '/summary/review'
       preLoaderRoute: typeof SummaryReviewRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/oauth/register': {
+      id: '/api/oauth/register'
+      path: '/api/oauth/register'
+      fullPath: '/api/oauth/register'
+      preLoaderRoute: typeof ApiOauthRegisterRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/api/oauth/token': {
+      id: '/api/oauth/token'
+      path: '/api/oauth/token'
+      fullPath: '/api/oauth/token'
+      preLoaderRoute: typeof ApiOauthTokenRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/api/public/checklist-proposals': {
@@ -649,7 +709,10 @@ const rootRouteChildren: RootRouteChildren = {
   DocumentProposalsIdRoute: DocumentProposalsIdRoute,
   ItemProposalsIdRoute: ItemProposalsIdRoute,
   JoinTokenRoute: JoinTokenRoute,
+  OauthAuthorizeRoute: OauthAuthorizeRoute,
   SummaryReviewRoute: SummaryReviewRoute,
+  ApiOauthRegisterRoute: ApiOauthRegisterRoute,
+  ApiOauthTokenRoute: ApiOauthTokenRoute,
   ApiPublicChecklistProposalsRoute: ApiPublicChecklistProposalsRoute,
   ApiPublicDayProposalsRoute: ApiPublicDayProposalsRoute,
   ApiPublicDocumentProposalsRoute: ApiPublicDocumentProposalsRoute,

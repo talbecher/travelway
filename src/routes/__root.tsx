@@ -35,6 +35,7 @@ import { registerServiceWorker } from "@/lib/register-sw";
 import { startOfflinePersistence } from "@/lib/offline-persist";
 import { isGateExemptPath } from "@/lib/legal";
 import { readPendingJoin } from "@/lib/pending-join";
+import { readPendingOAuth } from "@/lib/pending-oauth";
 import { LegalLinks } from "@/components/LegalLinks";
 import { FeedbackLink } from "@/components/FeedbackLink";
 import { InstallAppRow, InstallBanner } from "@/components/InstallApp";
@@ -256,6 +257,12 @@ function PendingJoinRedirect() {
   const exempt = useRouterState({ select: (s) => isGateExemptPath(s.location.pathname) });
   useEffect(() => {
     if (!user || exempt) return;
+    // An AI connector's consent page opened signed out comes first: the AI client is waiting.
+    const consent = readPendingOAuth();
+    if (consent) {
+      window.location.assign(consent);
+      return;
+    }
     const token = readPendingJoin();
     if (token) void router.navigate({ to: "/join/$token", params: { token } });
   }, [user, exempt, router]);

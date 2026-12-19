@@ -5,6 +5,7 @@
 // public API handler, which keeps doing its own authorization (scopes, trip, limits, quota), so no
 // API logic is duplicated here. Proposals change nothing until the user approves them in the app.
 import { openApiSpec } from "./openapi-spec";
+import { resourceMetadataUrl } from "./oauth";
 
 const TOKEN_RE = /^twpat_[A-Za-z0-9_-]{43}$/;
 const MAX_BODY = 256 * 1024;
@@ -153,7 +154,14 @@ export const errorTextHe = (code: string) => ERROR_HE[code] ?? "משהו השת�
 const JSON_HEADERS = { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" };
 const httpJson = (status: number, body: unknown, extra: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { ...JSON_HEADERS, ...extra } });
-const unauthorized = () => httpJson(401, { error: "unauthorized" }, { "www-authenticate": 'Bearer realm="travelway"' });
+/**
+ * 401 points OAuth clients at the protected resource metadata (RFC 9728), which names our
+ * authorization server; `invalid_token` only when a token was presented. No other detail.
+ */
+const unauthorized = (request: Request, presented: boolean) =>
+  httpJson(401, { error: "unauthorized" }, {
+    "www-authenticate": `Bearer realm="travelway", resource_metadata="${resourceMetadataUrl(new URL(request.url).origin)}"${presented ? ', error="invalid_token"' : ""}`,
+  });
 const rpcResult = (id: Rpc["id"], result: unknown) => httpJson(200, { jsonrpc: "2.0", id: id ?? null, result });
 const rpcError = (id: Rpc["id"], code: number, message: string, status = 200) =>
   httpJson(status, { jsonrpc: "2.0", id: id ?? null, error: { code, message } });
@@ -185,9 +193,9 @@ async function run(request: Request, deps: McpDeps): Promise<Response> {
   // Authentication first: nothing about the protocol or the trip is revealed without a live token.
   const auth = request.headers.get("authorization") ?? "";
   const raw = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
-  if (!TOKEN_RE.test(raw)) return unauthorized();
+  if (!TOKEN_RE.test(raw)) return unauthorized(request, raw !== "");
   const tok = await deps.checkToken(raw);
-  if (!tok.ok) return tok.reason === "unauthorized" ? unauthorized() : httpJson(500, { error: "server_error" });
+  if (!tok.ok) return tok.reason === "unauthorized" ? unauthorized(request, true) : httpJson(500, { error: "server_error" });
 
   if (new URL(request.url).search) return httpJson(400, { error: "bad_request" });
   const len = Number(request.headers.get("content-length") ?? "0");

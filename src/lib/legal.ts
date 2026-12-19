@@ -15,10 +15,16 @@ export function isJoinPath(pathname: string): boolean {
   return /^\/join\/[^/]+\/?$/.test(pathname);
 }
 
+/** The OAuth consent page for AI connectors: /oauth/authorize. */
+export function isOAuthConsentPath(pathname: string): boolean {
+  return /^\/oauth\/authorize\/?$/.test(pathname);
+}
+
 /**
- * Pages rendered outside AuthGate and the app shell: the legal pages, and invitation links
- * (JoinRoute shows its own sign-in, joins, then hands over to the app).
+ * Pages rendered outside AuthGate and the app shell: the legal pages, invitation links
+ * (JoinRoute shows its own sign-in, joins, then hands over to the app) and the OAuth consent page
+ * (its own sign-in, then it sends the user back to the AI client).
  */
 export function isGateExemptPath(pathname: string): boolean {
-  return isPublicLegalPath(pathname) || isJoinPath(pathname);
+  return isPublicLegalPath(pathname) || isJoinPath(pathname) || isOAuthConsentPath(pathname);
 }
