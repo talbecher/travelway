@@ -190,6 +190,13 @@
       "when": 1797433038511,
       "tag": "0026_run_pending_get_trip_members",
       "breakpoints": true
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797436638511,
+      "tag": "0027_oauth_connections",
+      "breakpoints": true
     }
   ]
 }

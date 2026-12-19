@@ -77,6 +77,11 @@ SELECT name, applied FROM (VALUES
        AND EXISTS (SELECT 1 FROM f WHERE proname = 'remove_trip_member' AND pronargs = 2)),
   (25, '0025_get_trip_members',
        EXISTS (SELECT 1 FROM f WHERE proname = 'get_trip_members' AND pronargs = 1)),
+  (27, '0027_oauth_connections',
+       (SELECT count(*) FROM t WHERE relname IN ('oauth_clients', 'oauth_codes', 'oauth_retired_refresh')) = 3
+       AND EXISTS (SELECT 1 FROM c WHERE table_name = 'api_tokens' AND column_name = 'refresh_hash')
+       AND EXISTS (SELECT 1 FROM f WHERE proname = 'oauth_exchange_code' AND pronargs = 8)
+       AND EXISTS (SELECT 1 FROM f WHERE proname = 'oauth_rotate_refresh' AND pronargs = 5)),
   (99, 'prerequisite: storage bucket trip-files (0004-0006, 0019)',
        EXISTS (SELECT 1 FROM storage.buckets WHERE id = 'trip-files'))
 ) AS v(ord, name, applied)
