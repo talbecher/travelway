@@ -4,12 +4,16 @@ import { requireSupabaseAuth } from "@/integrations/supabase/auth-middleware";
 
 export type ApiTokenInfo = {
   id: string;
+  /** 'pat' = manual key, 'oauth' = a connection made through /oauth/authorize. */
+  kind: string;
   label: string;
   trip_id: string | null;
   trip_title: string | null;
   scopes: string[];
   created_at: string;
   expires_at: string;
+  /** OAuth only: the connection lives while this is in the future. */
+  refresh_expires_at: string | null;
   revoked_at: string | null;
   last_used_at: string | null;
 };
@@ -67,7 +71,7 @@ export const listApiTokens = createServerFn({ method: "GET" })
     const { supabaseAdmin } = await import("@/integrations/supabase/client.server");
     const { data, error } = await supabaseAdmin
       .from("api_tokens")
-      .select("id,label,trip_id,scopes,created_at,expires_at,revoked_at,last_used_at")
+      .select("id,kind,label,trip_id,scopes,created_at,expires_at,refresh_expires_at,revoked_at,last_used_at")
       .eq("user_id", context.userId)
       .order("created_at", { ascending: false });
     if (error) throw new Error("טעינת הטוקנים נכשלה");
