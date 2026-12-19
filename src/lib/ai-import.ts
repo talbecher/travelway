@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { supabase } from "@/integrations/supabase/client";
+import { JSON_ERROR_HE, looseDate, looseDayNumber, looseTime, pickJson } from "@/lib/ai-json";
 
 export const ENTRY_TYPES = [
   "attraction",
@@ -38,11 +39,22 @@ export type ParsedRec = {
   google_maps_url?: string | null;
 };
 
+export type SkipCounts = { missingName: number; badDay: number; invalid: number };
+
 export type ParseResult = {
   entries: ParsedEntry[];
   recs: ParsedRec[];
   skipped: number;
+  /** Why items were skipped (sums to `skipped`). */
+  skippedBy: SkipCounts;
   error?: string;
+};
+
+export type ParseOptions = {
+  /** Trip day dates → day_number, so a day given by "date" instead of "day_number" is placed. */
+  dayByDate?: Record<string, number>;
+  /** Paste flows: read "9am", "8 בערב", "בבוקר" and "יום 3". Off for the chat API (strict as before). */
+  loose?: boolean;
 };
 
 const nullableStr = z
@@ -63,7 +75,8 @@ const entrySchema = z.object({
 });
 
 const daySchema = z.object({
-  day_number: z.union([z.number(), z.string()]),
+  day_number: z.union([z.number(), z.string()]).optional(),
+  date: z.unknown().optional(),
   entries: z.array(z.unknown()).optional(),
 });
 
@@ -87,29 +100,41 @@ const rootSchema = z.object({
   recommendations: z.array(z.unknown()).optional(),
 });
 
-export function extractJsonBlock(raw: string): string | null {
-  const text = (raw ?? "").trim();
-  if (!text) return null;
+const isObj = (v: unknown): v is Record<string, unknown> => !!v && typeof v === "object" && !Array.isArray(v);
 
-  const fence = /```(?:json)?\s*([\s\S]*?)```/gi;
-  const candidates: string[] = [];
-  let m: RegExpExecArray | null;
-  while ((m = fence.exec(text))) candidates.push(m[1].trim());
-
-  // Also try raw braces (last balanced object wins)
-  const first = text.indexOf("{");
-  const last = text.lastIndexOf("}");
-  if (first !== -1 && last > first) candidates.push(text.slice(first, last + 1));
-
-  for (const c of candidates.reverse()) {
-    try {
-      const parsed = JSON.parse(c);
-      if (parsed && typeof parsed === "object") return c;
-    } catch {
-      /* try next */
-    }
+/**
+ * Brings the shapes chat models actually return to the import contract: the usual object, an
+ * object with "days" / "places" instead, or a root array of days, of entries or of places.
+ */
+export function normalizeImportRoot(v: unknown): { itinerary?: unknown[]; recommendations?: unknown[] } | null {
+  if (isObj(v)) {
+    const itinerary = Array.isArray(v.itinerary) ? v.itinerary : Array.isArray(v.days) ? v.days : undefined;
+    const recommendations = Array.isArray(v.recommendations) ? v.recommendations : Array.isArray(v.places) ? v.places : undefined;
+    if (!itinerary && !recommendations) return null;
+    return { itinerary, recommendations };
   }
+  if (!Array.isArray(v) || !v.length || !v.every(isObj)) return null;
+  const items = v as Record<string, unknown>[];
+  if (items.every((x) => Array.isArray(x.entries))) return { itinerary: items };
+  if (items.every((x) => "title" in x)) {
+    // Entries carrying their own day: group them into days, keeping their order.
+    const days = new Map<string, { day_number?: unknown; date?: unknown; entries: unknown[] }>();
+    for (const x of items) {
+      const key = `${String(x.day_number ?? "")}|${String(x.date ?? "")}`;
+      if (!days.has(key)) days.set(key, { day_number: x.day_number, date: x.date, entries: [] });
+      const { day_number: _d, date: _t, ...entry } = x;
+      days.get(key)!.entries.push(entry);
+    }
+    return { itinerary: [...days.values()] };
+  }
+  if (items.every((x) => "name" in x)) return { recommendations: items };
   return null;
+}
+
+/** JSON text of the last JSON object or array in a pasted answer (see pickJson), or null. */
+export function extractJsonBlock(raw: string): string | null {
+  const r = pickJson(raw, () => true);
+  return r.ok ? JSON.stringify(r.value) : null;
 }
 
 function normTime(v: string | null): string | null {
@@ -166,41 +191,58 @@ export function defaultIcon(t: ImportEntryType): string {
   }
 }
 
-export function parseAIResponse(raw: string, validDayNumbers?: number[]): ParseResult {
-  const empty: ParseResult = { entries: [], recs: [], skipped: 0 };
-  const block = extractJsonBlock(raw);
-  if (!block) return { ...empty, error: "לא נמצא בלוק JSON תקין בטקסט שהודבק" };
-
-  let json: unknown;
-  try {
-    json = JSON.parse(block);
-  } catch {
-    return { ...empty, error: "ה-JSON שהודבק אינו תקין" };
+export function parseAIResponse(raw: string, validDayNumbers?: number[], opts: ParseOptions = {}): ParseResult {
+  const skippedBy: SkipCounts = { missingName: 0, badDay: 0, invalid: 0 };
+  const empty: ParseResult = { entries: [], recs: [], skipped: 0, skippedBy };
+  const picked = pickJson(raw, (v) => normalizeImportRoot(v) !== null);
+  if (!picked.ok) {
+    // A JSON value was found but none had the expected shape.
+    const anyJson = picked.error === "not_found" && pickJson(raw, () => true).ok;
+    return { ...empty, error: anyJson ? JSON_ERROR_HE.format : JSON_ERROR_HE[picked.error] };
   }
 
-  const root = rootSchema.safeParse(json);
-  if (!root.success) return { ...empty, error: "מבנה ה-JSON אינו תואם לפורמט המצופה" };
+  const root = rootSchema.safeParse(normalizeImportRoot(picked.value));
+  if (!root.success) return { ...empty, error: JSON_ERROR_HE.format };
 
   const allowedDays = validDayNumbers && validDayNumbers.length ? new Set(validDayNumbers) : null;
+  const singleDay = allowedDays && allowedDays.size === 1 ? [...allowedDays][0] : null;
   const entries: ParsedEntry[] = [];
   const recs: ParsedRec[] = [];
-  let skipped = 0;
+  const time = opts.loose ? looseTime : normTime;
+
+  const dayOf = (d: { day_number?: unknown; date?: unknown }): number | null => {
+    const date = looseDate(d.date);
+    if (date && opts.dayByDate && opts.dayByDate[date] != null) return opts.dayByDate[date];
+    const n = opts.loose ? looseDayNumber(d.day_number) : d.day_number === undefined ? NaN : Number(d.day_number);
+    if (n != null && Number.isFinite(n)) return n;
+    // Only one day can receive entries (day import): an entry list without a day goes there.
+    if (opts.loose && singleDay != null && d.day_number === undefined && d.date === undefined) return singleDay;
+    return null;
+  };
 
   for (const rawDay of root.data.itinerary ?? []) {
     const d = daySchema.safeParse(rawDay);
     if (!d.success) {
-      skipped += 1;
+      skippedBy.invalid += 1;
       continue;
     }
-    const dayNumber = Number(d.data.day_number);
-    if (!Number.isFinite(dayNumber) || (allowedDays && !allowedDays.has(dayNumber))) {
-      skipped += (d.data.entries ?? []).length || 1;
+    const dayNumber = dayOf(d.data);
+    if (dayNumber == null || (allowedDays && !allowedDays.has(dayNumber))) {
+      skippedBy.badDay += (d.data.entries ?? []).length || 1;
       continue;
     }
     for (const rawEntry of d.data.entries ?? []) {
+      if (isObj(rawEntry) && (rawEntry.title == null || String(rawEntry.title).trim() === "")) {
+        skippedBy.missingName += 1;
+        continue;
+      }
       const e = entrySchema.safeParse(rawEntry);
-      if (!e.success || !e.data.title) {
-        skipped += 1;
+      if (!e.success) {
+        skippedBy.invalid += 1;
+        continue;
+      }
+      if (!e.data.title) {
+        skippedBy.missingName += 1;
         continue;
       }
       const entry_type = normEntryType(e.data.entry_type);
@@ -208,7 +250,7 @@ export function parseAIResponse(raw: string, validDayNumbers?: number[]): ParseR
         day_number: dayNumber,
         title: e.data.title.slice(0, 200),
         entry_type,
-        time_of_day: normTime(e.data.time_of_day),
+        time_of_day: time(e.data.time_of_day),
         location_name: e.data.location_name,
         description: e.data.description,
         icon_emoji: e.data.icon_emoji ?? defaultIcon(entry_type),
@@ -217,9 +259,17 @@ export function parseAIResponse(raw: string, validDayNumbers?: number[]): ParseR
   }
 
   for (const rawRec of root.data.recommendations ?? []) {
+    if (isObj(rawRec) && (rawRec.name == null || String(rawRec.name).trim() === "")) {
+      skippedBy.missingName += 1;
+      continue;
+    }
     const r = recSchema.safeParse(rawRec);
-    if (!r.success || !r.data.name) {
-      skipped += 1;
+    if (!r.success) {
+      skippedBy.invalid += 1;
+      continue;
+    }
+    if (!r.data.name) {
+      skippedBy.missingName += 1;
       continue;
     }
     recs.push({
@@ -228,7 +278,7 @@ export function parseAIResponse(raw: string, validDayNumbers?: number[]): ParseR
       city: r.data.city,
       notes: r.data.notes,
       booking_deadline: normDate(r.data.booking_deadline),
-      booking_time: normTime(r.data.booking_time),
+      booking_time: time(r.data.booking_time),
       booking_url: normUrl(r.data.booking_url),
       booking_note: r.data.booking_note,
       latitude: r.data.latitude,
@@ -237,10 +287,11 @@ export function parseAIResponse(raw: string, validDayNumbers?: number[]): ParseR
     });
   }
 
+  const skipped = skippedBy.missingName + skippedBy.badDay + skippedBy.invalid;
   if (!entries.length && !recs.length) {
-    return { entries, recs, skipped, error: "לא נמצאו פריטים לייבוא ב-JSON" };
+    return { entries, recs, skipped, skippedBy, error: JSON_ERROR_HE.empty };
   }
-  return { entries, recs, skipped };
+  return { entries, recs, skipped, skippedBy };
 }
 
 export function normalizeName(s: string): string {

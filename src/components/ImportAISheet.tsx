@@ -26,6 +26,7 @@ import {
 } from "@/lib/ai-import";
 import { createDaySnapshot, defaultSnapshotName, pruneSnapshots } from "@/hooks/use-day-snapshots";
 import { generateRecsPrompt } from "@/lib/export-to-ai";
+import { skippedNoteHe } from "@/lib/ai-json";
 import { supabase } from "@/integrations/supabase/client";
 import { isRecPlaceDuplicateError, REC_DUPLICATE_MESSAGE } from "@/lib/rec-duplicate";
 
@@ -68,6 +69,7 @@ export function ImportAISheet({
   const [recSel, setRecSel] = useState<boolean[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [skipped, setSkipped] = useState(0);
+  const [skippedNotes, setSkippedNotes] = useState<string[]>([]);
   const [enrich, setEnrich] = useState(true);
   const [busy, setBusy] = useState(false);
   const [copyingPrompt, setCopyingPrompt] = useState(false);
@@ -150,8 +152,10 @@ export function ImportAISheet({
     setLoadError(null);
     const allowed =
       mode === "day" && fixedDayNumber != null ? [fixedDayNumber] : days.map((d) => d.day_number);
-    const res = parseAIResponse(text, allowed);
+    const dayByDate = Object.fromEntries(days.map((d) => [d.date, d.day_number]));
+    const res = parseAIResponse(text, allowed, { dayByDate, loose: true });
     setSkipped(res.skipped);
+    setSkippedNotes(skippedNoteHe(res.skippedBy));
     if (res.error) {
       setError(res.error);
       setEntries([]);
@@ -736,7 +740,7 @@ export function ImportAISheet({
 
             {skipped > 0 && (
               <div className="mt-2 text-[12px] text-muted-foreground">
-                {skipped} פריטים דולגו (פורמט לא תקין או יום שאינו קיים)
+                {skippedNotes.join(" ")}
               </div>
             )}
 
