@@ -19,8 +19,12 @@ export type Database = {
           created_at: string
           expires_at: string
           id: string
+          kind: string
           label: string
           last_used_at: string | null
+          oauth_client_id: string | null
+          refresh_expires_at: string | null
+          refresh_hash: string | null
           revoked_at: string | null
           scopes: string[]
           token_hash: string
@@ -32,8 +36,12 @@ export type Database = {
           created_at?: string
           expires_at: string
           id?: string
+          kind?: string
           label: string
           last_used_at?: string | null
+          oauth_client_id?: string | null
+          refresh_expires_at?: string | null
+          refresh_hash?: string | null
           revoked_at?: string | null
           scopes?: string[]
           token_hash: string
@@ -44,8 +52,12 @@ export type Database = {
           created_at?: string
           expires_at?: string
           id?: string
+          kind?: string
           label?: string
           last_used_at?: string | null
+          oauth_client_id?: string | null
+          refresh_expires_at?: string | null
+          refresh_hash?: string | null
           revoked_at?: string | null
           scopes?: string[]
           token_hash?: string
@@ -53,6 +65,13 @@ export type Database = {
           user_id?: string
         }
         Relationships: [
+          {
+            foreignKeyName: "api_tokens_oauth_client_fk"
+            columns: ["oauth_client_id"]
+            isOneToOne: false
+            referencedRelation: "oauth_clients"
+            referencedColumns: ["id"]
+          },
           {
             foreignKeyName: "api_tokens_trip_id_fkey"
             columns: ["trip_id"]
@@ -1111,6 +1130,132 @@ export type Database = {
           },
         ]
       }
+      oauth_clients: {
+        Row: {
+          client_name: string
+          created_at: string
+          id: string
+          kind: string
+          last_used_at: string | null
+          redirect_uris: string[]
+          secret_hash: string | null
+        }
+        ComputedFields: never
+        Insert: {
+          client_name: string
+          created_at?: string
+          id: string
+          kind?: string
+          last_used_at?: string | null
+          redirect_uris: string[]
+          secret_hash?: string | null
+        }
+        Update: {
+          client_name?: string
+          created_at?: string
+          id?: string
+          kind?: string
+          last_used_at?: string | null
+          redirect_uris?: string[]
+          secret_hash?: string | null
+        }
+        Relationships: []
+      }
+      oauth_codes: {
+        Row: {
+          client_id: string
+          code_challenge: string
+          code_hash: string
+          created_at: string
+          expires_at: string
+          redirect_uri: string
+          resource: string | null
+          scopes: string[]
+          token_id: string | null
+          trip_id: string
+          used_at: string | null
+          user_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          client_id: string
+          code_challenge: string
+          code_hash: string
+          created_at?: string
+          expires_at: string
+          redirect_uri: string
+          resource?: string | null
+          scopes: string[]
+          token_id?: string | null
+          trip_id: string
+          used_at?: string | null
+          user_id: string
+        }
+        Update: {
+          client_id?: string
+          code_challenge?: string
+          code_hash?: string
+          created_at?: string
+          expires_at?: string
+          redirect_uri?: string
+          resource?: string | null
+          scopes?: string[]
+          token_id?: string | null
+          trip_id?: string
+          used_at?: string | null
+          user_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "oauth_codes_client_id_fkey"
+            columns: ["client_id"]
+            isOneToOne: false
+            referencedRelation: "oauth_clients"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "oauth_codes_token_id_fkey"
+            columns: ["token_id"]
+            isOneToOne: false
+            referencedRelation: "api_tokens"
+            referencedColumns: ["id"]
+          },
+          {
+            foreignKeyName: "oauth_codes_trip_id_fkey"
+            columns: ["trip_id"]
+            isOneToOne: false
+            referencedRelation: "trips"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
+      oauth_retired_refresh: {
+        Row: {
+          refresh_hash: string
+          retired_at: string
+          token_id: string
+        }
+        ComputedFields: never
+        Insert: {
+          refresh_hash: string
+          retired_at?: string
+          token_id: string
+        }
+        Update: {
+          refresh_hash?: string
+          retired_at?: string
+          token_id?: string
+        }
+        Relationships: [
+          {
+            foreignKeyName: "oauth_retired_refresh_token_id_fkey"
+            columns: ["token_id"]
+            isOneToOne: false
+            referencedRelation: "api_tokens"
+            referencedColumns: ["id"]
+          },
+        ]
+      }
       recommendation_sources: {
         Row: {
           created_at: string
@@ -1462,6 +1607,9 @@ export type Database = {
         }
         Returns: string
       }
+      _oauth_pkce_s256: { Args: { _verifier: string }; Returns: string }
+      _oauth_redirect_uris_ok: { Args: { _uris: string[] }; Returns: boolean }
+      _oauth_scopes_ok: { Args: { _scopes: string[] }; Returns: boolean }
       _proposal_claim: {
         Args: { _id: string; _seen_fingerprint: string }
         Returns: Json
@@ -1643,6 +1791,29 @@ export type Database = {
           _rec_id: string
         }
         Returns: string
+      }
+      oauth_exchange_code: {
+        Args: {
+          _access_hash: string
+          _client_id: string
+          _client_secret_hash: string
+          _code_hash: string
+          _code_verifier: string
+          _redirect_uri: string
+          _refresh_hash: string
+          _resource: string
+        }
+        Returns: Json
+      }
+      oauth_rotate_refresh: {
+        Args: {
+          _client_id: string
+          _client_secret_hash: string
+          _new_access_hash: string
+          _new_refresh_hash: string
+          _refresh_hash: string
+        }
+        Returns: Json
       }
       prepare_day_replace: { Args: { _day_id: string }; Returns: Json }
       reconfirm_day_proposal: {
