@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { isSavedPlaceId, resolveSavedPlace, savedPlaceLocation, type SavedPlaceRec } from "./saved-place-link";
 import { supabase } from "@/integrations/supabase/client";
 import { JSON_ERROR_HE, looseDate, looseDayNumber, looseTime, pickJson } from "@/lib/ai-json";
 
@@ -23,6 +24,8 @@ export type ParsedEntry = {
   location_name: string | null;
   description: string | null;
   icon_emoji: string | null;
+  /** A saved place the AI based this stop on; linked only after resolveSavedPlace accepts it. */
+  saved_place_id?: string | null;
 };
 
 export type ParsedRec = {
@@ -72,6 +75,7 @@ const entrySchema = z.object({
   location_name: nullableStr,
   description: nullableStr,
   icon_emoji: nullableStr,
+  saved_place_id: nullableStr,
 });
 
 const daySchema = z.object({
@@ -254,6 +258,7 @@ export function parseAIResponse(raw: string, validDayNumbers?: number[], opts: P
         location_name: e.data.location_name,
         description: e.data.description,
         icon_emoji: e.data.icon_emoji ?? defaultIcon(entry_type),
+        ...(isSavedPlaceId(e.data.saved_place_id) ? { saved_place_id: e.data.saved_place_id.trim().toLowerCase() } : {}),
       });
     }
   }
@@ -343,7 +348,8 @@ export function mergeByTime(items: OrderItem[]): string[] {
 export async function applyEntries(
   entries: ParsedEntry[],
   dayIdByNumber: Map<number, string>,
-  lookup?: PlaceLookup
+  lookup?: PlaceLookup,
+  savedPlaces?: ReadonlyMap<string, SavedPlaceRec>
 ): Promise<number> {
   if (!entries.length) return 0;
 
@@ -367,9 +373,26 @@ export async function applyEntries(
     const next = (orderByDay.get(dayId) ?? -1) + 1;
     orderByDay.set(dayId, next);
 
+    // A saved place the stop still names: link it and take its location (never the AI's).
+    const saved = savedPlaces ? resolveSavedPlace(e, savedPlaces) : null;
     let place: Awaited<ReturnType<PlaceLookup>> | null = null;
-    if (lookup && e.entry_type !== "note") {
+    if (!saved && lookup && e.entry_type !== "note") {
       place = await lookup(e.location_name || e.title);
+    }
+    if (saved) {
+      rows.push({
+        day_id: dayId,
+        title: e.title,
+        entry_type: e.entry_type,
+        time_of_day: e.time_of_day,
+        description: e.description,
+        icon_emoji: e.icon_emoji ?? defaultIcon(e.entry_type),
+        location_name: e.location_name ?? saved.name,
+        ...savedPlaceLocation(saved),
+        linked_recommendation_id: saved.id,
+        display_order: next,
+      });
+      continue;
     }
 
     rows.push({
@@ -541,9 +564,28 @@ export async function prepareDayReplace(dayId: string): Promise<ReplacePrep> {
 }
 
 /** Builds only the new rows (and optional Google completion). Ordering/protection happen on the server. */
-export async function prepareReplaceRows(entries: ParsedEntry[], lookup?: PlaceLookup): Promise<ReplaceRow[]> {
+export async function prepareReplaceRows(
+  entries: ParsedEntry[],
+  lookup?: PlaceLookup,
+  savedPlaces?: ReadonlyMap<string, SavedPlaceRec>
+): Promise<ReplaceRow[]> {
   const out: ReplaceRow[] = [];
   for (const e of entries) {
+    // replace_day_entries does not accept links: a saved place gives only its location here.
+    const saved = savedPlaces ? resolveSavedPlace(e, savedPlaces) : null;
+    if (saved) {
+      out.push({
+        entry_type: e.entry_type,
+        title: e.title,
+        description: e.description,
+        time_of_day: e.time_of_day,
+        location_name: e.location_name ?? saved.name,
+        icon_emoji: e.icon_emoji ?? defaultIcon(e.entry_type),
+        ...savedPlaceLocation(saved),
+        photo_url: null,
+      });
+      continue;
+    }
     let place: Awaited<ReturnType<PlaceLookup>> | null = null;
     if (lookup && e.entry_type !== "note") place = await lookup(e.location_name || e.title);
     out.push({

@@ -17,7 +17,9 @@ import { BottomSheet } from "@/components/BottomSheet";
 import { DISCARD_CONFIRM, showUndoToast, useConfirm, useEmptiedGuard } from "@/components/DataGuard";
 import { emptiedFields } from "@/lib/edit-guard";
 import { updateWithUndo } from "@/lib/undo-write";
-import { generateAIPrompt } from "@/lib/export-to-ai";
+import { generateAIPrompt, generatePlanningPrompt } from "@/lib/export-to-ai";
+import { isMostlyEmpty } from "@/lib/planning-brief";
+import { InitialPlanCard } from "@/components/InitialPlanCard";
 import { useBaseCurrency } from "@/lib/currency";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
@@ -145,6 +147,7 @@ function Itinerary() {
   const [editValue, setEditValue] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [planOpen, setPlanOpen] = useState(false);
   const [headerMenuOpen, setHeaderMenuOpen] = useState(false);
   const [dayMenuId, setDayMenuId] = useState<string | null>(null);
   const longPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -429,6 +432,10 @@ function Itinerary() {
 
       <VersionSelector tripId={tripId} />
 
+      {daysReady && isMostlyEmpty(days.map((d) => d.id), Object.fromEntries(Object.entries(entriesByDay).map(([k, v]) => [k, v.length]))) && (
+        <InitialPlanCard onPaste={() => setPlanOpen(true)} />
+      )}
+
       <div className="overview-search relative">
         <Search size={16} className="pointer-events-none absolute right-3 top-1/2 -translate-y-1/2 text-muted-foreground" />
         <input
@@ -698,6 +705,20 @@ function Itinerary() {
         onOpenChange={setExportOpen}
         queryKey={["ai-export", tripId, baseCurrency]}
         generate={() => generateAIPrompt(tripId, baseCurrency)}
+      />
+
+      <ImportAISheet
+        open={planOpen}
+        onOpenChange={setPlanOpen}
+        tripId={tripId}
+        getPrompt={() => generatePlanningPrompt(tripId).then((r) => r.prompt)}
+        promptKey="planning-brief"
+        days={days.map((d) => ({
+          id: d.id,
+          day_number: d.day_number,
+          date: d.date,
+          city_label: d.city_label,
+        }))}
       />
 
       <ImportAISheet

@@ -173,7 +173,7 @@ describe("protocol", () => {
 describe("permissions", () => {
   const names = (scopes) => toolsForScopes(scopes).map((t) => t.name);
   test("read-only token lists only read tools", () => {
-    expect(names(["read"])).toEqual(["get_trip", "get_trip_section"]);
+    expect(names(["read"])).toEqual(["get_planning_brief", "get_trip", "get_trip_section"]);
   });
   test("checklist-only token lists only the section reader", () => {
     expect(names(["read_checklist"])).toEqual(["get_trip_section"]);
@@ -182,13 +182,13 @@ describe("permissions", () => {
   test("each propose tool needs its own scope; propose scopes never imply read", () => {
     expect(names(["propose_day"])).toEqual(["propose_day_plan"]);
     expect(names(["propose_expenses"])).toEqual(["propose_expenses"]);
-    expect(names(ALL)).toEqual(["get_trip", "get_trip_section", "propose_day_plan", "propose_itinerary_items", "propose_checklist", "propose_expenses"]);
+    expect(names(ALL)).toEqual(["get_planning_brief", "get_trip", "get_trip_section", "propose_day_plan", "propose_itinerary_items", "propose_checklist", "propose_expenses"]);
     expect(names([])).toEqual([]);
   });
   test("tools/list follows the token's scopes", async () => {
     const { d } = deps({ check: { ok: true, scopes: ["read"] } });
     const r = await (await handleMcp(req(rpc("tools/list")), d)).json();
-    expect(r.result.tools.map((t) => t.name)).toEqual(["get_trip", "get_trip_section"]);
+    expect(r.result.tools.map((t) => t.name)).toEqual(["get_planning_brief", "get_trip", "get_trip_section"]);
   });
   test("calling a tool outside the scopes looks like an unknown tool and is not forwarded", async () => {
     const { d, calls } = deps({ check: { ok: true, scopes: ["read"] } });
@@ -290,5 +290,73 @@ describe("tools/call forwarding", () => {
     const res = await handleMcp(req(call("get_trip", {})), d);
     expect(res.status).toBe(500);
     expect(await res.text()).not.toContain("secret");
+  });
+});
+
+describe("get_planning_brief", () => {
+  const TRIP = "99999999-9999-4999-8999-999999999999";
+  const full = {
+    trip: { id: TRIP, name: "יפן", start_date: "2027-04-01", end_date: "2027-04-03", destination: "יפן", num_travelers: 2 },
+    itinerary_days: [
+      { date: "2027-04-01", day_number: 1, city: null, item_count: 1, items: [{ type: "flight", title: "נחיתה", time_of_day: "15:00" }] },
+      { date: "2027-04-02", day_number: 2, city: null, item_count: 0, items: [] },
+      { date: "2027-04-03", day_number: 3, city: "Nikko", item_count: 0, items: [] },
+    ],
+    itinerary_items: { items_included: true, total: 1 },
+    hotels: { items_included: true, total: 1, items: [{ name: "Gracery", city: "Tokyo", checkin_date: "2027-04-01", checkout_date: "2027-04-03" }] },
+  };
+  const placesPage1 = { items: [{ id: "11111111-1111-4111-8111-111111111111", name: "Senso-ji", type: "attraction", city: "Tokyo", latitude: 35.7, longitude: 139.8 }], pagination: { next_cursor: "c2" } };
+  const placesPage2 = { items: [{ id: "22222222-2222-4222-8222-222222222222", name: "Kegon Falls", type: "attraction", city: "Nikko", latitude: null, longitude: null }], pagination: { next_cursor: null } };
+  const respond = (_path, r) => {
+    const q = new URL(r.url).searchParams;
+    if (!q.get("section")) return new Response(JSON.stringify(full), { status: 200 });
+    if (q.get("section") === "saved_places") return new Response(JSON.stringify(q.get("cursor") === "c2" ? placesPage2 : placesPage1), { status: 200 });
+    return new Response(JSON.stringify({ error: "bad_request" }), { status: 400 });
+  };
+
+  test("listed for read tokens, read-only, and first", () => {
+    const t = TOOLS[0];
+    expect(t.name).toBe("get_planning_brief");
+    expect(t.annotations.readOnlyHint).toBe(true);
+    expect(toolsForScopes(["read_checklist"]).map((x) => x.name)).not.toContain("get_planning_brief");
+  });
+
+  test("builds the brief from trip-context only, profile by the answered trip id", async () => {
+    const { d, calls } = deps({ respond });
+    const profileCalls = [];
+    d.readProfile = async (id) => { profileCalls.push(id); return { travel_pace: "relaxed", travel_interests: ["food"] }; };
+    const r = await (await handleMcp(req(call("get_planning_brief", {})), d)).json();
+    expect(r.result.isError).toBe(false);
+    const text = r.result.content[0].text;
+    expect(text).toContain("- יום 2 | 2027-04-02 | Tokyo | ריק");
+    expect(text).toContain("- יום 3 | 2027-04-03 | Nikko | ריק");
+    expect(text).toContain("[22222222-2222-4222-8222-222222222222] Kegon Falls");
+    expect(text).toContain("קצב: רגוע");
+    expect(r.result.structuredContent.stats).toMatchObject({ totalDays: 3, emptyDays: 2, fixedDays: 1, places: 2 });
+    expect(profileCalls).toEqual([TRIP]);
+    expect(calls.dispatch.every((c) => c.path === "/api/public/trip-context" && c.req.headers.get("authorization") === `Bearer ${TOKEN}`)).toBe(true);
+    expect(calls.dispatch.map((c) => new URL(c.req.url).search)).toEqual(["", "?section=saved_places&limit=200", "?section=saved_places&limit=200&cursor=c2"]);
+  });
+
+  test("trip_id is forwarded; other arguments are refused", async () => {
+    const { d, calls } = deps({ respond });
+    await handleMcp(req(call("get_planning_brief", { trip_id: TRIP })), d);
+    expect(new URL(calls.dispatch[0].req.url).searchParams.get("trip_id")).toBe(TRIP);
+    const bad = await (await handleMcp(req(call("get_planning_brief", { section: "hotels" })), d)).json();
+    expect(bad.result.isError).toBe(true);
+  });
+
+  test("API errors are passed on as tool errors", async () => {
+    const { d } = deps({ respond: () => new Response(JSON.stringify({ error: "forbidden" }), { status: 403 }) });
+    const r = await (await handleMcp(req(call("get_planning_brief", {})), d)).json();
+    expect(r.result.isError).toBe(true);
+    expect(r.result.structuredContent.error).toBe("forbidden");
+  });
+
+  test("propose_day_plan explains the flow and the batches for trips over 20 days", () => {
+    const t = TOOLS.find((x) => x.name === "propose_day_plan");
+    expect(t.description).toContain("call get_planning_brief first");
+    expect(t.description).toContain("At most 20 proposals can wait for approval");
+    expect(t.description).toContain("ask the user to approve them in TravelWay");
   });
 });

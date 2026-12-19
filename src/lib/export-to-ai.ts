@@ -2,6 +2,7 @@ import { supabase } from "@/integrations/supabase/client";
 import { formatMoney } from "@/lib/currency";
 import { hebDateLong } from "@/lib/format";
 import { isJapanTrip } from "@/lib/trip-country";
+import { briefStats, generatePlanningBrief, travelerProfileLines, type BriefInput, type BriefStats } from "@/lib/planning-brief";
 
 export type ExportStats = {
   totalDays: number;
@@ -33,46 +34,6 @@ function nightsBetween(a: string, b: string) {
 }
 
 const SEP = "━━━━━━━━━━━━━━━━━━━━━━━━━";
-
-const PACE_LABELS: Record<string, string> = {
-  relaxed: "רגוע — ימים שקטים, פחות מ-3 פעילויות ביום",
-  balanced: "מאוזן — חצי יום מובנה, חצי חופשי",
-  intensive: "אינטנסיבי — מקסימום פעילויות, כל רגע מנוצל",
-};
-
-const FOOD_BUDGET_LABELS: Record<string, string> = {
-  budget: "חסכוני — רחוב ואוכל מקומי",
-  medium: "בינוני — מסעדות מקומיות טובות",
-  splurge: "פרמיום — חוויות קולינריות",
-};
-
-const INTEREST_LABELS: Record<string, string> = {
-  food: "אוכל",
-  culture: "תרבות",
-  nature: "טבע",
-  shopping: "קניות",
-  experiences: "חוויות",
-  history: "היסטוריה",
-};
-
-/** "👤 פרופיל המטיילים" block placed near the top of every export prompt. */
-function travelerProfileLines(trip: {
-  travel_pace?: string | null;
-  travel_interests?: string[] | null;
-  food_budget?: string | null;
-  travel_notes?: string | null;
-}): string[] {
-  const interests = (trip.travel_interests ?? []).map((i) => INTEREST_LABELS[i] ?? i);
-  const lines: string[] = [
-    "👤 פרופיל המטיילים:",
-    `- קצב: ${PACE_LABELS[trip.travel_pace ?? "balanced"] ?? PACE_LABELS.balanced}`,
-    `- תחומי עניין: ${interests.length ? interests.join(", ") : "לא צוין"}`,
-    `- תקציב אוכל: ${FOOD_BUDGET_LABELS[trip.food_budget ?? "medium"] ?? FOOD_BUDGET_LABELS.medium}`,
-  ];
-  if (trip.travel_notes?.trim()) lines.push(`- הערות: ${trip.travel_notes.trim()}`);
-  lines.push("");
-  return lines;
-}
 
 /** Shared "recommendations" example block of the import contract (parsed by parseAIResponse). */
 function recommendationsExampleLines(): string[] {
@@ -644,4 +605,42 @@ export async function generateRecsPrompt(tripId: string): Promise<string> {
   lines.push("- שדות לא רלוונטיים אפשר להשמיט (או null). אין להמציא שדות חדשים.");
   lines.push("- החזר בלוק JSON אחד בלבד בסוף התשובה, בלי טקסט בתוך הבלוק.");
   return lines.join("\n");
+}
+
+
+/**
+ * The first-itinerary brief for the paste flow (same text as the MCP tool get_planning_brief,
+ * plus the import format with saved_place_id). Reads with the user's session (RLS).
+ */
+export async function generatePlanningPrompt(tripId: string): Promise<{ prompt: string; stats: BriefStats }> {
+  const versionId = await activeVersionId(tripId);
+  const daysBase = supabase.from("itinerary_days").select("day_number, date, city_label").eq("trip_id", tripId);
+  const entriesBase = supabase
+    .from("day_entries")
+    .select("entry_type, title, time_of_day, itinerary_days!inner(trip_id, version_id, date)")
+    .eq("itinerary_days.trip_id", tripId);
+  const [tripRes, daysRes, entriesRes, hotelsRes, recsRes] = await Promise.all([
+    supabase.from("trips").select("*").eq("id", tripId).single(),
+    (versionId ? daysBase.eq("version_id", versionId) : daysBase).order("day_number"),
+    (versionId ? entriesBase.eq("itinerary_days.version_id", versionId) : entriesBase).order("display_order"),
+    supabase.from("hotels").select("hotel_name, city, checkin_date, checkout_date").eq("trip_id", tripId).order("checkin_date"),
+    supabase.from("recommendations").select("id, name, type, city, latitude, longitude").eq("trip_id", tripId).order("created_at"),
+  ]);
+  for (const r of [tripRes, daysRes, entriesRes, hotelsRes, recsRes]) if (r.error) throw r.error;
+  const t = tripRes.data!;
+  const input: BriefInput = {
+    trip: {
+      destination: t.destination_country, start_date: t.start_date, end_date: t.end_date, num_travelers: t.num_travelers,
+      travel_pace: t.travel_pace, travel_interests: t.travel_interests, food_budget: t.food_budget, travel_notes: t.travel_notes,
+    },
+    days: (daysRes.data ?? []).map((d) => ({ day_number: d.day_number, date: d.date, city_label: d.city_label ?? null })),
+    entries: ((entriesRes.data ?? []) as Array<{ entry_type: string; title: string; time_of_day: string | null; itinerary_days: { date: string } }>)
+      .map((e) => ({ date: e.itinerary_days.date, entry_type: e.entry_type, title: e.title, time_of_day: e.time_of_day })),
+    hotels: (hotelsRes.data ?? []).map((h) => ({ name: h.hotel_name, city: h.city, checkin_date: h.checkin_date, checkout_date: h.checkout_date })),
+    places: (recsRes.data ?? []).map((r) => ({
+      id: r.id, name: r.name, type: r.type, city: r.city,
+      latitude: r.latitude == null ? null : Number(r.latitude), longitude: r.longitude == null ? null : Number(r.longitude),
+    })),
+  };
+  return { prompt: generatePlanningBrief(input, "paste"), stats: briefStats(input) };
 }
