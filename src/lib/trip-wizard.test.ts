@@ -2,7 +2,7 @@
 import { beforeEach, describe, expect, test } from "bun:test";
 import {
   WIZARD_DEFAULTS, WIZARD_DRAFT_KEY, WIZARD_DRAFT_TTL_MS, clearWizardDraft, firstInvalidStep, loadWizardDraft,
-  parseWizardDraft, saveWizardDraft, stepError, toCreateInput, wizardDraftToRestore,
+  parseWizardDraft, restoredStep, saveWizardDraft, stepError, toCreateInput, wizardDraftToRestore,
 } from "./trip-wizard";
 
 const filled = { ...WIZARD_DEFAULTS, countryCode: "JP", startDate: "2027-03-30", endDate: "2027-04-05", currency: "JPY", title: "יפן 2027" };
@@ -74,5 +74,38 @@ describe("draft", () => {
     expect(wizardDraftToRestore(d, { userId: "u1", now: 2_000 })).toBe(d);
     expect(wizardDraftToRestore(d, { userId: "u2", now: 2_000 })).toBe(null);
     expect(wizardDraftToRestore(d, { userId: "u1", now: 1_000 + WIZARD_DRAFT_TTL_MS + 1 })).toBe(null);
+  });
+});
+
+describe("screen 4 and restore after creation", () => {
+  test("lodging is optional: no mode passes", () => {
+    expect(stepError(4, { ...filled, lodgingMode: "" })).toBe(null);
+    expect(stepError(4, { ...filled, lodgingMode: "hotels", hotels: [] })).toBe(null);
+  });
+  test("bad lodging blocks 'הבא'", () => {
+    expect(stepError(4, { ...filled, lodgingMode: "cities", cities: [{ city: "", nights: 2 }] })).toBe("חסר שם לעיר");
+  });
+  test("before creation: at most screen 4, back to the first problem", () => {
+    expect(restoredStep({ ...filled, step: 6 })).toBe(4);
+    expect(restoredStep({ ...filled, step: 4, currency: "" })).toBe(2);
+  });
+  test("after creation: screens 5–6 only, never the create screen again", () => {
+    expect(restoredStep({ ...filled, step: 2, createdTripId: "t1" })).toBe(5);
+    expect(restoredStep({ ...filled, step: 6, createdTripId: "t1" })).toBe(6);
+  });
+  test("hotels survive the draft without their place photo", () => {
+    const s = memStorage();
+    const hotel = { key: "k", name: "Hotel", city: "טוקיו", checkin: "2027-03-30", checkout: "2027-04-02", address: "", mapsUrl: "", lat: 35.6, lng: 139.7, photoUrl: "https://photo" };
+    saveWizardDraft({ ...filled, lodgingMode: "hotels", hotels: [hotel], userId: "u1", savedAt: 1 }, s);
+    clearWizardDraft(memStorage());
+    const back = loadWizardDraft(s);
+    expect(back.hotels[0]).toEqual({ ...hotel, photoUrl: undefined });
+    expect("photoUrl" in back.hotels[0]).toBe(false);
+    expect(s.m.get("trip-wizard-draft")).not.toContain("https://photo");
+  });
+  test("an older draft without the new fields still restores", () => {
+    const old = { ...filled, userId: "u1", savedAt: 1 };
+    delete old.lodgingMode; delete old.hotels; delete old.cities; delete old.createdTripId;
+    expect(parseWizardDraft(old)).toMatchObject({ lodgingMode: "", hotels: [], cities: [], createdTripId: "" });
   });
 });
