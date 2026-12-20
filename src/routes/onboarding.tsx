@@ -17,6 +17,9 @@ import { FeedbackLink } from "@/components/FeedbackLink";
 import { LeaveTripRow, TripMembers } from "@/components/TripMembers";
 import { Plane, Share2, Trash2, Pencil, Compass, CalendarDays, Users, Wallet, Tag, Coins, Sparkles, ChevronDown, ArrowLeft } from "lucide-react";
 import { CURRENCIES, isValidCurrency, searchCountries, type Country } from "@/lib/countries";
+import { addDaysISO, autoTitle, createTrip } from "@/lib/trip-create";
+import { TripWizard } from "@/components/onboarding/TripWizard";
+import { CreatingOverlay, FOOD_OPTIONS, Field, INTEREST_OPTIONS, OB_CSS, PACE_OPTIONS, Tile, flagEmoji } from "@/components/onboarding/ob-ui";
 
 // Only literal true / "true" means edit mode; edit=false is create mode.
 const searchSchema = z.object({
@@ -38,21 +41,18 @@ export const Route = createFileRoute("/onboarding")({
   component: Onboarding,
 });
 
-function addDaysISO(iso: string, n: number): string {
-  const [y, m, d] = iso.split("-").map(Number);
-  const dt = new Date(Date.UTC(y, m - 1, d));
-  dt.setUTCDate(dt.getUTCDate() + n);
-  return dt.toISOString().slice(0, 10);
-}
-
-function autoTitle(destination: string, start: string) {
-  const dest = destination.trim();
-  if (!dest) return "";
-  const year = start ? Number(start.slice(0, 4)) : new Date().getFullYear();
-  return `${dest} ${year}`;
-}
-
+/**
+ * New trip → the wizard. ?edit=true keeps the form below unchanged (also while the trip loads,
+ * so an edit link never flashes the wizard).
+ */
 function Onboarding() {
+  const { edit } = Route.useSearch();
+  const { data: existingTrip, isLoading } = useTrip();
+  const editMode = edit === true && (!!existingTrip || isLoading);
+  return editMode ? <TripForm /> : <TripWizard />;
+}
+
+function TripForm() {
   const navigate = useNavigate();
   const { edit } = Route.useSearch();
   const { data: existingTrip } = useTrip();
@@ -259,57 +259,12 @@ function Onboarding() {
         return existingTrip.id;
       }
 
-      // Create new trip
-      const { data: userData } = await supabase.auth.getUser();
-      const uid = userData.user?.id;
-      if (!uid) throw new Error("נדרשת התחברות");
-      const { data: trip, error: tripErr } = await supabase
-        .from("trips")
-        .insert({
-          owner_id: uid,
-          title: title.trim(),
-          destination_country: savedDestination.trim(),
-          start_date: startDate,
-          end_date: endDate,
-          num_travelers: travelers,
-          total_budget_ils: budget,
-          currency_code: currency,
-          entry_pin: pin || "0000",
-          travel_pace: travelPace,
-          travel_interests: travelInterests,
-          food_budget: foodBudget,
-          travel_notes: travelNotes.trim() || null,
-        })
-        .select()
-        .single();
-      if (tripErr) throw tripErr;
-
-      const { data: version, error: verErr } = await supabase
-        .from("itinerary_versions")
-        .insert({ trip_id: trip.id, name: "המסלול שלי", source: "manual", is_active: true })
-        .select("id")
-        .single();
-      if (verErr) throw verErr;
-
-      const days = Array.from({ length: numDays }).map((_, i) => {
-        return {
-          trip_id: trip.id,
-          version_id: version.id,
-          day_number: i + 1,
-          date: addDaysISO(startDate, i),
-          city_label: null,
-        };
+      // Create new trip (shared with the wizard: src/lib/trip-create.ts)
+      const { tripId } = await createTrip(supabase, {
+        title, destination: savedDestination, startDate, endDate, travelers, budget, currency, pin,
+        travelPace, travelInterests, foodBudget, travelNotes,
       });
-      const { error: daysErr } = await supabase.from("itinerary_days").insert(days);
-      if (daysErr) throw daysErr;
-
-      await supabase.from("settings").insert({
-        trip_id: trip.id,
-        base_currency: "ILS",
-        foreign_currency: currency,
-      });
-
-      return trip.id;
+      return tripId;
     },
     onSuccess: (tripId) => {
       if (!isEditing) setActiveTripId(tripId);
@@ -539,11 +494,7 @@ function Onboarding() {
               <p className="text-sm text-[color:var(--ob-muted)]">ההעדפות נכללות בייצוא ל-AI כדי לעזור בתכנון המסלול</p>
               <Field label="קצב הטיול">
                 <div className="grid grid-cols-3 gap-2">
-                  {([
-                    ["relaxed", "🌿 רגוע"],
-                    ["balanced", "⚖️ מאוזן"],
-                    ["intensive", "⚡ אינטנסיבי"],
-                  ] as const).map(([value, label]) => (
+                  {PACE_OPTIONS.map(([value, label]) => (
                     <button key={value} type="button" onClick={() => setTravelPace(value)}
                       aria-pressed={travelPace === value}
                       className={`h-11 px-1 ${chip(travelPace === value)}`}>
@@ -555,14 +506,7 @@ function Onboarding() {
 
               <Field label="מה אנחנו אוהבים">
                 <div className="flex flex-wrap gap-2">
-                  {([
-                    ["food", "🍜 אוכל"],
-                    ["culture", "⛩ תרבות"],
-                    ["nature", "🌿 טבע"],
-                    ["shopping", "🛍 קניות"],
-                    ["experiences", "🎭 חוויות"],
-                    ["history", "🏛 היסטוריה"],
-                  ] as const).map(([value, label]) => {
+                  {INTEREST_OPTIONS.map(([value, label]) => {
                     const active = travelInterests.includes(value);
                     return (
                       <button key={value} type="button" aria-pressed={active}
@@ -581,11 +525,7 @@ function Onboarding() {
 
               <Field label="תקציב אוכל ליום">
                 <div className="grid grid-cols-3 gap-2">
-                  {([
-                    ["budget", "₪ חסכוני"],
-                    ["medium", "₪₪ בינוני"],
-                    ["splurge", "₪₪₪ פרמיום"],
-                  ] as const).map(([value, label]) => (
+                  {FOOD_OPTIONS.map(([value, label]) => (
                     <button key={value} type="button" onClick={() => setFoodBudget(value)}
                       aria-pressed={foodBudget === value}
                       className={`h-11 px-1 ${chip(foodBudget === value)}`}>
@@ -633,65 +573,3 @@ function Onboarding() {
     </div>
   );
 }
-
-function flagEmoji(code: string): string {
-  if (!/^[A-Z]{2}$/.test(code)) return "";
-  return String.fromCodePoint(...[...code].map((ch) => 0x1f1e6 + ch.charCodeAt(0) - 65));
-}
-
-function Tile({ label, icon, htmlFor, children }: { label: string; icon: React.ReactNode; htmlFor?: string; children: React.ReactNode }) {
-  return (
-    <div className="ob-tile min-w-0">
-      <label htmlFor={htmlFor} className="flex items-center gap-1.5 text-xs font-medium text-[color:var(--ob-muted)]">
-        <span aria-hidden="true" className="text-[color:var(--ob-green)]">{icon}</span>
-        {label}
-      </label>
-      <div className="mt-1 min-w-0">{children}</div>
-    </div>
-  );
-}
-
-const OB_CSS = `
-.ob-root{--ob-paper:#F1E8DA;--ob-card:#FFFDF8;--ob-tile:#F8F2E9;--ob-line:#DCCFBE;--ob-ink:#24312D;--ob-muted:#5F5850;--ob-green:#245F55;--ob-green-soft:color-mix(in oklab,#3E8577 16%,transparent);--ob-on-green:#FFFFFF;--ob-chip:#F1E8DA;--ob-coral:#E7614C;--ob-coral-text:#B4422F;background:var(--ob-paper);color:var(--ob-ink);min-height:100%;}
-.dark .ob-root{--ob-paper:#1B1E1C;--ob-card:#242826;--ob-tile:#2C302D;--ob-line:#3D433F;--ob-ink:#F3EEE6;--ob-muted:#B7AFA4;--ob-green:#7CC3B3;--ob-green-soft:color-mix(in oklab,#7CC3B3 18%,transparent);--ob-on-green:#132320;--ob-chip:#333834;--ob-coral:#E7614C;--ob-coral-text:#F0907F;}
-.ob-card{background:var(--ob-card);border:1px solid var(--ob-line);border-radius:22px;}
-.ob-card-selected{border-color:var(--ob-green);border-width:1.5px;}
-.ob-tile{background:var(--ob-tile);border:1px solid var(--ob-line);border-radius:14px;padding:8px 4px;}
-.ob-input{width:100%;height:44px;border-radius:12px;background:var(--ob-card);border:1px solid var(--ob-line);padding-inline:12px;color:var(--ob-ink);min-width:0;}
-.ob-input:focus-visible{outline:2px solid var(--ob-green);outline-offset:1px;}
-.ob-cta{background:var(--ob-coral);color:#fff;box-shadow:0 6px 18px -6px color-mix(in oklab,var(--ob-coral) 60%,transparent);}
-.ob-stamp{flex:none;width:64px;height:64px;border-radius:9999px;border:2px solid var(--ob-coral);color:var(--ob-coral);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:1px;font-size:9px;font-weight:700;letter-spacing:.12em;transform:rotate(-10deg);opacity:.9;}
-`;
-
-function CreatingOverlay({ destination }: { destination: string }) {
-  return (
-    <div
-      role="status"
-      aria-live="polite"
-      className="fixed inset-0 z-[1100] flex items-center justify-center bg-background/90 backdrop-blur-sm px-6"
-    >
-      <div className="w-full max-w-sm rounded-2xl border border-border bg-surface p-8 text-center shadow-lg">
-        <div className="relative mx-auto mb-5 h-20 w-20">
-          <div className="absolute inset-0 rounded-full bg-[color:var(--accent)]/15 motion-safe:animate-ping" />
-          <div className="relative flex h-20 w-20 items-center justify-center rounded-full bg-[color:var(--accent)]/20 text-[color:var(--accent)]">
-            <Plane size={34} className="motion-safe:animate-bounce" />
-          </div>
-        </div>
-        <h2 className="text-lg font-medium">
-          {destination ? `מכינים את הטיול שלך ל־${destination}…` : "מכינים את הטיול שלך…"}
-        </h2>
-        <p className="mt-2 text-sm text-muted-foreground">רק רגע, זה לא ייקח הרבה זמן</p>
-      </div>
-    </div>
-  );
-}
-
-function Field({ label, children }: { label: string; children: React.ReactNode }) {
-  return (
-    <div>
-      <label className="text-xs text-muted-foreground">{label}</label>
-      <div className="mt-1">{children}</div>
-    </div>
-  );
-}
-
