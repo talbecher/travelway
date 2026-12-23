@@ -106,8 +106,8 @@ const NOW_COLOR = "#C8432E"; // the day list's "עכשיו" chip
 
 const ROLE_TEXT: Partial<Record<MapStopRole, string>> = { now: "עכשיו", next: "הבא" };
 
-function pinIcon(stop: MapStop, state: PinState, role: MapStopRole, opts: { labelAbove?: boolean; isLast?: boolean } = {}): L.DivIcon {
-  const { labelAbove = false, isLast = false } = opts;
+function pinIcon(stop: MapStop, state: PinState, role: MapStopRole, opts: { labelAbove?: boolean; isLast?: boolean; zoomName?: boolean } = {}): L.DivIcon {
+  const { labelAbove = false, isLast = false, zoomName = false } = opts;
   const color = TYPE_PIN_COLOR[stop.type] ?? "#6C63FF";
   const selected = state === "selected" || state === "from" || state === "to";
   const past = role === "past" && !selected;
@@ -117,6 +117,8 @@ function pinIcon(stop: MapStop, state: PinState, role: MapStopRole, opts: { labe
   // Another selection is in focus: the current / next labels step back with their pins.
   const label = selected || (state === "normal" && ROLE_TEXT[role]) ? `${roleLabel ? roleLabel + " · " : ""}${stop.title}` : "";
   const nowChip = role === "now" && !selected;
+  // Other pins name themselves only when zoomed in (ZoomNames toggles the class on the map).
+  const onZoom = !label && zoomName && state === "normal";
   const opacity = past ? 0.6 : state === "dim" ? 0.6 : 1;
 
   // Small past pins keep a comfortable touch target.
@@ -142,12 +144,12 @@ function pinIcon(stop: MapStop, state: PinState, role: MapStopRole, opts: { labe
       (opacity < 1 ? `opacity:${opacity};` : "") +
       `">${iconSvg(stop.type, 10, color)}</div>`;
 
-  const labelHtml = label
-    ? `<div dir="rtl" style="position:absolute;left:50%;transform:translateX(-50%);${labelAbove ? "bottom" : "top"}:${half + (labelAbove ? 9 : 6)}px;` +
+  const labelHtml = label || onZoom
+    ? `<div dir="rtl"${onZoom ? ' class="day-pin-zoom-name"' : ""} style="position:absolute;left:50%;transform:translateX(-50%);${labelAbove ? "bottom" : "top"}:${half + (labelAbove ? 9 : 6)}px;` +
       `max-width:150px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;` +
       `background:${nowChip ? NOW_COLOR : "#fff"};color:${nowChip ? "#fff" : "#1a1a23"};border:1px solid rgba(0,0,0,0.12);border-radius:999px;` +
       `padding:2px 8px;font-size:11px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,0.2);` +
-      `">${esc(label)}</div>`
+      `">${esc(label || stop.title)}</div>`
     : "";
 
   const roleAria = roleLabel || (role === "past" ? "השעה עברה" : "");
@@ -307,7 +309,7 @@ function FocusNearby({ rec, bottomPadding }: { rec: MapNearbyRec | null; bottomP
     }, 120);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, map]);
+  }, [key, map, bottomPadding]);
   return null;
 }
 
@@ -497,13 +499,38 @@ function FocusSelection({
     }, 120);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [key, map]);
+  }, [key, map, bottomPadding]);
   return null;
 }
 
 
 
-function FocusRouteButton({ stops, bottomOffset = 16 }: { stops: MapStop[]; bottomOffset?: number }) {
+/** Leaflet only follows window resizes: tell it when its own box changes (rotation, sheet, full screen). */
+function SizeWatcher() {
+  const map = useMap();
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => map.invalidateSize({ animate: false }));
+    ro.observe(map.getContainer());
+    return () => ro.disconnect();
+  }, [map]);
+  return null;
+}
+
+/** Zoom from which every stop shows its name. */
+const NAMES_ZOOM = 15;
+function ZoomNames() {
+  const map = useMap();
+  useEffect(() => {
+    const sync = () => map.getContainer().classList.toggle("day-map-names", map.getZoom() >= NAMES_ZOOM);
+    sync();
+    map.on("zoomend", sync);
+    return () => { map.off("zoomend", sync); };
+  }, [map]);
+  return null;
+}
+
+function FocusRouteButton({ stops, bottomOffset = 16, size = 40 }: { stops: MapStop[]; bottomOffset?: number; size?: number }) {
   const map = useMap();
   return (
     <button
@@ -530,7 +557,7 @@ function FocusRouteButton({ stops, bottomOffset = 16 }: { stops: MapStop[]; bott
       aria-label="התמקד לכל המסלול"
       style={{
         position: "absolute", bottom: Math.max(16, bottomOffset + 8), right: 12, zIndex: 500,
-        width: 40, height: 40, borderRadius: 999,
+        width: size, height: size, borderRadius: 999,
         background: "#fff", border: "1px solid rgba(0,0,0,0.15)",
         boxShadow: "0 2px 8px rgba(0,0,0,0.25)",
         display: "flex", alignItems: "center", justifyContent: "center",
@@ -603,6 +630,11 @@ const MAP_STYLE = `
 @media (prefers-reduced-motion: reduce) {
   .day-pin-circle { transition: none; }
 }
+.day-pin-zoom-name { display: none; }
+.day-map-names .day-pin-zoom-name { display: block; }
+@media (pointer: coarse) {
+  .day-map-full .leaflet-control-zoom { display: none; }
+}
 .custom-popup .leaflet-popup-content-wrapper {
   background: var(--surface, #1A1A23);
   color: inherit;
@@ -627,7 +659,7 @@ const MAP_STYLE = `
  * "My location" on the day map. Permission is asked only when the button is tapped; the dot is
  * drawn outside FitBounds, so it never changes how the day's stops are framed.
  */
-function DayLocate({ bottom, onGeoError }: { bottom: number; onGeoError: () => void }) {
+function DayLocate({ bottom, size, onGeoError }: { bottom: number; size?: number; onGeoError: () => void }) {
   const map = useMap();
   const [pos, setPos] = useState<UserPos | null>(null);
   const locatingRef = useRef(false);
@@ -662,7 +694,7 @@ function DayLocate({ bottom, onGeoError }: { bottom: number; onGeoError: () => v
   return (
     <>
       {pos && <Marker position={[pos.lat, pos.lng]} icon={userLocationIcon()} zIndexOffset={1000} interactive={false} />}
-      <LocateButton userPos={pos} bottom={bottom} onNoGeo={request} />
+      <LocateButton userPos={pos} bottom={bottom} onNoGeo={request} size={size} />
     </>
   );
 }
@@ -678,6 +710,7 @@ export default function DayMap({
   nearbyAnchor = null,
   selectedNearbyId = null,
   onNearbyTap,
+  fullScreen = false,
 }: {
   stops: MapStop[];
   /**
@@ -697,6 +730,8 @@ export default function DayMap({
   nearbyAnchor?: MapNearbyAnchor | null;
   selectedNearbyId?: string | null;
   onNearbyTap?: (id: string) => void;
+  /** Full-screen day map: 44px buttons, no +/- on touch screens, stop names when zoomed in. */
+  fullScreen?: boolean;
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
@@ -785,7 +820,7 @@ export default function DayMap({
         key={s.id}
         position={[s.lat, s.lng]}
         alt={String(s.index)}
-        icon={pinIcon(s, state, role, { labelAbove: state !== "selected" && labelAbove(s), isLast: plan?.isLast })}
+        icon={pinIcon(s, state, role, { labelAbove: state !== "selected" && labelAbove(s), isLast: plan?.isLast, zoomName: fullScreen })}
         zIndexOffset={state === "normal" || state === "dim" ? (role === "now" ? 600 : role === "next" ? 500 : role === "past" ? -300 : 0) : 1000}
         eventHandlers={{ click: () => tapStop(s) }}
       >
@@ -818,13 +853,14 @@ export default function DayMap({
 
   const segmentStops = segmentIds ? pick([segmentIds.fromId, segmentIds.toId]) : [];
   // Stacked above the "focus route" button, which sits at max(16, bottomPadding + 8).
-  const locateBottom = Math.max(16, bottomPadding + 8) + 48;
+  const buttonSize = fullScreen ? 44 : 40;
+  const locateBottom = Math.max(16, bottomPadding + 8) + buttonSize + 8;
   const clusterStops = clusterIds
     ? (clusterIds.map((id) => validStops.find((s) => s.id === id)).filter(Boolean) as MapStop[])
     : [];
 
   return (
-    <div style={{ position: "relative", width: "100%", height: "100%" }}>
+    <div className={fullScreen ? "day-map-full" : undefined} style={{ position: "relative", width: "100%", height: "100%" }}>
       <style>{MAP_STYLE}</style>
       <MapContainer
         center={center}
@@ -863,8 +899,10 @@ export default function DayMap({
         <ClusterPicker groupRef={groupRef} stops={validStops} onCluster={setClusterIds} />
         <FitBounds stops={focusStops} bottomPadding={bottomPadding} paused={!!highlightId || !!segmentIds} />
         <FocusSelection stops={validStops} highlightId={highlightId} segmentIds={segmentIds} bottomPadding={bottomPadding} />
-        <FocusRouteButton stops={validStops} bottomOffset={bottomPadding} />
-        <DayLocate bottom={locateBottom} onGeoError={() => setGeoError(true)} />
+        <FocusRouteButton stops={validStops} bottomOffset={bottomPadding} size={buttonSize} />
+        <SizeWatcher />
+        {fullScreen && <ZoomNames />}
+        <DayLocate bottom={locateBottom} size={buttonSize} onGeoError={() => setGeoError(true)} />
 
         {/* Optional recommendations layer — separate from the route, numbering and clustering. */}
         {showAnchor && nearbyAnchor && (
