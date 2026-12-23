@@ -28,6 +28,7 @@ import {
   type NearbyRec,
 } from "@/lib/day-nearby-recs";
 import type { MapNearbyRec } from "@/components/DayMap";
+import { dayMapPlan } from "@/lib/day-map-plan";
 import type { Tables } from "@/integrations/supabase/types";
 import { findRecByPlaceId, isRecPlaceDuplicateError, recDuplicateMessage } from "@/lib/rec-duplicate";
 import { parseLatLngFromMapsUrl, googleDirectionsUrl, mapsSearchUrl, TYPE_PIN_COLOR } from "@/lib/coords";
@@ -648,14 +649,11 @@ function DayDetail() {
 
   const mapStops = useMemo(() => {
     const stops: { id: string; lat: number; lng: number; type: string; index: number; title: string; time: string | null }[] = [];
-    let idx = 0;
-    for (const e of entries) {
+    // A pin carries the stop's number in the list, so a stop without a location leaves a gap.
+    entries.forEach((e, i) => {
       const c = coordsOf(e);
-      if (c) {
-        idx += 1;
-        stops.push({ id: e.id, lat: c.lat, lng: c.lng, type: e.entry_type, index: idx, title: e.title, time: e.time_of_day });
-      }
-    }
+      if (c) stops.push({ id: e.id, lat: c.lat, lng: c.lng, type: e.entry_type, index: i + 1, title: e.title, time: e.time_of_day });
+    });
     return stops;
   }, [entries]);
 
@@ -838,6 +836,7 @@ function DayDetail() {
   );
   const currentStopId = stopStates?.currentId ?? null;
   const nextStopId = stopStates?.nextId ?? null;
+  const mapPlan = useMemo(() => dayMapPlan(entries, mapStops.map((s) => s.id), stopStates), [entries, mapStops, stopStates]);
   const router = useRouter();
   const entryKey = router.latestLocation.state.__TSR_key ?? router.latestLocation.href;
   const windowRestore = useElementScrollRestoration({
@@ -1448,6 +1447,7 @@ function DayDetail() {
             <Suspense fallback={null}>
             <DayMap
               stops={mapStops}
+              plan={mapPlan}
               highlightId={selectedStopId}
               segmentIds={selectedSegment}
               bottomPadding={overlayH ? overlayH + 24 : 48}
@@ -1501,10 +1501,10 @@ function DayDetail() {
             )}
           </div>
 
-          {/* The drawn line is a driving estimate — label it plainly. */}
-          {mapStops.length > 1 && !selectedEntry && !selectedSegment && !selectedNearby && (
+          {/* A selected segment's line is a driving estimate — label it plainly. */}
+          {selectedSegment && !selectedEntry && (
             <div
-              className="absolute right-3 z-[500] text-[10px] text-muted-foreground bg-card/90 border border-border rounded-full py-1 px-2.5"
+              className="absolute left-3 z-[500] text-[10px] text-muted-foreground bg-card/90 border border-border rounded-full py-1 px-2.5"
               style={{ bottom: `calc(var(--map-card-h) + 26px)` }}
               dir="rtl"
             >
@@ -1686,7 +1686,6 @@ function DayDetail() {
                           isLast={idx === entries.length - 1}
                           nextTime={entries[idx + 1]?.time_of_day ?? null}
                           sequenceNumber={idx + 1}
-                          pinIndex={stopIndexById[e.id] ?? null}
                           highlighted={highlightId === e.id}
                           nowState={
                             currentStopId === e.id ? "now" : nextStopId === e.id ? "next" : stopStates?.pastIds.has(e.id) ? "past" : undefined
@@ -2306,13 +2305,12 @@ function SegmentOptions({
 
 
 function SortableEntry({
-  entry, pinIndex, sequenceNumber, highlighted, nowState, nowLabel, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
+  entry, sequenceNumber, highlighted, nowState, nowLabel, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
   missingLocation: noLocation, onUpdateLocation,
 }: {
   entry: EntryRow;
   isLast?: boolean;
   nextTime?: string | null;
-  pinIndex: number | null;
   sequenceNumber: number;
   highlighted: boolean;
   /** Today only: the current stop, the next one, or one whose time has passed (dimmed, still tappable). */
@@ -2345,7 +2343,6 @@ function SortableEntry({
     ? <CategoryIcon category={entry.entry_type} size={34} className="day-stop-icon" />
     : entryIcon(entry, 34);
   const typeLabel = ENTRY_TYPES.find((t) => t.type === entry.entry_type)?.label ?? null;
-  const hasCoords = pinIndex != null;
   const isLinked = !!entry.linked_recommendation_id;
   const linkedRec = entry.linked_recommendation_id ? recById?.[entry.linked_recommendation_id] : undefined;
   const isVisited = linkedRec?.status === "visited";
@@ -2372,7 +2369,7 @@ function SortableEntry({
           />
         )}
         <span
-          aria-label={hasCoords ? `תחנה ${sequenceNumber}, מספר ${pinIndex} במפה` : `תחנה ${sequenceNumber}`}
+          aria-label={`תחנה ${sequenceNumber}`}
           className="relative w-[22px] h-[22px] rounded-full bg-muted text-foreground text-[11px] font-semibold flex items-center justify-center tabular-nums"
         >
           {sequenceNumber}
