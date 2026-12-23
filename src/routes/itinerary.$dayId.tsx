@@ -1,7 +1,7 @@
 import { createFileRoute, useElementScrollRestoration, useNavigate, useRouter } from "@tanstack/react-router";
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { motion } from "framer-motion";
-import { ChevronRight, ExternalLink, Pencil, Trash2, Plus, Check, X, Map as MapIcon, MapPin, Link2, GripVertical, Footprints, Bus, TrainFront, Navigation } from "lucide-react";
+import { ChevronRight, ExternalLink, Pencil, Trash2, Plus, Check, X, Map as MapIcon, MapPin, Link2, GripVertical, Footprints, Bus, TrainFront, Navigation, Star } from "lucide-react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { supabase } from "@/integrations/supabase/client";
 import { useDays, useRecs, useTrip, useHotels, dayEntriesQuery } from "@/hooks/use-trip";
@@ -14,6 +14,7 @@ import { diffPatch, emptiedFields } from "@/lib/edit-guard";
 import { deleteWithUndo, updateWithUndo } from "@/lib/undo-write";
 import { flightNumberFromTitle, keepUnlessChanged, notesWithExtra, parseDescFields } from "@/lib/entry-desc";
 import { ClientOnly } from "@/components/ClientOnly";
+import { MapSkeleton } from "@/components/MapSkeleton";
 import { DayDocumentsRow } from "@/components/DayDocuments";
 import { saveRecommendation, addRecommendationToDay, recTypeIcon } from "@/lib/recommendations";
 import { insertDayEntry, resortDayByTime } from "@/lib/day-entry-insert";
@@ -66,6 +67,7 @@ import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { useTodayKey } from "@/hooks/use-today-key";
 import { isReloadedEntry } from "@/lib/document-entry";
+import { DayMapStopsBar } from "@/components/itinerary/DayMapStopsBar";
 import { hhmmOf, todayStopStates, untilLabel } from "@/lib/today-stops";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
 import { DayShareSheet } from "@/components/itinerary/DayShareSheet";
@@ -117,7 +119,13 @@ import { Button } from "@/components/ui/button";
 
 const DayMap = lazy(() => import("@/components/DayMap"));
 
+/** `?view=map`: the full-screen day map. A history entry of its own, so "back" closes only the map. */
+type DaySearch = { view?: "map" };
+/** Marks a map entry opened from this screen's list: closing it goes back instead of replacing. */
+type MapEntryState = { dayMapFromList?: boolean };
+
 export const Route = createFileRoute("/itinerary/$dayId")({
+  validateSearch: (search: Record<string, unknown>): DaySearch => (search.view === "map" ? { view: "map" } : {}),
   head: () => ({
     meta: [
       { title: "תכנון היום | Travel Way" },
@@ -352,12 +360,11 @@ function DayDetail() {
   const [cityValue, setCityValue] = useState(day?.city_label ?? "");
 
   // View state — list / map are two modes of the same day.
-  const [view, setView] = useState<"list" | "map">("list");
+  const mapOpen = Route.useSearch().view === "map";
   const [sortMode, setSortMode] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [selectedSegment, setSelectedSegment] = useState<{ fromId: string; toId: string } | null>(null);
   const [segmentSheet, setSegmentSheet] = useState<{ fromId: string; toId: string } | null>(null);
-  const listScrollTop = useRef(0);
 
 
   const listRef = useRef<HTMLDivElement>(null);
@@ -807,7 +814,6 @@ function DayDetail() {
     setSelectedSegment(null);
     setSegmentSheet(null);
     setSortMode(false);
-    setView("list");
   }, [dayId]);
 
   // Drop selections whose entries no longer exist (deleted / moved to another day).
@@ -844,18 +850,22 @@ function DayDetail() {
   });
   const paneRestore = useElementScrollRestoration({ id: "day-list-pane" });
   const nowScrollRef = useRef<{ key: string; done: boolean } | null>(null);
+  // Entries already decided while this screen is mounted: coming back from the map must not re-scroll.
+  const nowScrollSeen = useRef(new Set<string>());
   if (nowScrollRef.current?.key !== entryKey) {
     nowScrollRef.current = {
       key: entryKey,
-      done: (windowRestore != null || paneRestore != null) && !isReloadedEntry(entryKey),
+      done: nowScrollSeen.current.has(entryKey) || ((windowRestore != null || paneRestore != null) && !isReloadedEntry(entryKey)),
     };
   }
   useEffect(() => {
     const state = nowScrollRef.current;
-    if (!state || state.done || !day || isLoading) return;
+    if (!state || !day || isLoading) return;
+    if (state.done) { nowScrollSeen.current.add(state.key); return; }
     // Decided once: not today, map / sort mode, or before the first stop → leave the list as is.
-    if (!isTripToday || view !== "list" || sortMode || !currentStopId) {
+    if (!isTripToday || mapOpen || sortMode || !currentStopId) {
       state.done = true;
+      nowScrollSeen.current.add(state.key);
       return;
     }
     let raf2 = 0;
@@ -866,6 +876,7 @@ function DayDetail() {
         const card = cardRefs.current[currentStopId];
         if (!pane || !card || nowScrollRef.current !== state) return;
         state.done = true;
+        nowScrollSeen.current.add(state.key);
         const group = (card.closest(".day-stop-group") as HTMLElement | null) ?? card;
         const top = pane.scrollTop + group.getBoundingClientRect().top - pane.getBoundingClientRect().top;
         // Near the top of the list pane (itself in the screen's upper third), so the next stop shows below.
@@ -873,7 +884,7 @@ function DayDetail() {
       });
     });
     return () => { cancelAnimationFrame(raf1); cancelAnimationFrame(raf2); };
-  }, [entryKey, day, isLoading, isTripToday, view, sortMode, currentStopId]);
+  }, [entryKey, day, isLoading, isTripToday, mapOpen, sortMode, currentStopId]);
 
   const scrollToCard = useCallback((id: string) => {
     setHighlightId(id);
@@ -887,21 +898,53 @@ function DayDetail() {
     setPickerOpen(true);
   }
 
+  // The map is a layer over the list, which stays mounted: its scroll position is never touched.
   function showMap() {
-    listScrollTop.current = listRef.current?.scrollTop ?? 0;
-    setView("map");
+    void navigate({
+      to: "/itinerary/$dayId", params: { dayId }, search: { view: "map" }, resetScroll: false,
+      state: (prev) => ({ ...prev, dayMapFromList: true } as typeof prev),
+    });
   }
 
-  function showList() {
-    setView("list");
-    // restore the previous scroll position of the list pane
-    window.setTimeout(() => {
-      if (listRef.current) listRef.current.scrollTop = listScrollTop.current;
-    }, 0);
+  function closeMap() {
+    if ((router.latestLocation.state as MapEntryState).dayMapFromList) router.history.back();
+    else void navigate({ to: "/itinerary/$dayId", params: { dayId }, search: {}, replace: true, resetScroll: false });
   }
 
-  // Pane height from the space actually left between the header and the bottom nav,
-  // so map overlays never sit on top of the navigation or the map attribution.
+  /** Another day inside the map replaces the entry: one "back" still leaves the map. */
+  function showMapDay(id: string) {
+    void navigate({ to: "/itinerary/$dayId", params: { dayId: id }, search: { view: "map" }, replace: true, resetScroll: false, state: (prev) => prev });
+  }
+
+  // "Back" from a map that moved to another day lands on the day it was opened from: show the list
+  // of the day that was on the map instead.
+  const lastView = useRef({ dayId, mapOpen });
+  useLayoutEffect(() => {
+    const prev = lastView.current;
+    lastView.current = { dayId, mapOpen };
+    if (prev.mapOpen && !mapOpen && prev.dayId !== dayId) {
+      void navigate({ to: "/itinerary/$dayId", params: { dayId: prev.dayId }, search: {}, replace: true });
+    }
+  }, [dayId, mapOpen, navigate]);
+
+  // Leaving the map drops what was selected on it.
+  useEffect(() => {
+    if (mapOpen) return;
+    setSelectedStopId(null);
+    setSelectedSegment(null);
+    setSelectedNearbyId(null);
+  }, [mapOpen]);
+
+  const mapCloseRef = useRef<HTMLButtonElement | null>(null);
+  useEffect(() => {
+    if (!mapOpen) return;
+    mapCloseRef.current?.focus({ preventScroll: true });
+    const prev = document.documentElement.style.overflow;
+    document.documentElement.style.overflow = "hidden";
+    return () => { document.documentElement.style.overflow = prev; };
+  }, [mapOpen]);
+
+  // Pane height from the space actually left between the header and the bottom nav.
   const paneRef = useRef<HTMLDivElement | null>(null);
   const overlayRef = useRef<HTMLDivElement | null>(null);
   const headerRef = useRef<HTMLDivElement | null>(null);
@@ -915,8 +958,7 @@ function DayDetail() {
         const top = el.getBoundingClientRect().top;
         const nav = document.querySelector("[data-bottom-nav]") as HTMLElement | null;
         const navH = nav ? nav.getBoundingClientRect().height : 0;
-        // Map mode keeps an 8px cushion for the attribution; list mode sits flush.
-        setPaneH(Math.max(260, Math.round(window.innerHeight - top - navH - (view === "map" ? 8 : 0))));
+        setPaneH(Math.max(260, Math.round(window.innerHeight - top - navH)));
       }
       setOverlayH(overlayRef.current ? Math.round(overlayRef.current.getBoundingClientRect().height) : 0);
     };
@@ -932,16 +974,21 @@ function DayDetail() {
       // otherwise leave it too tall, clipping the quick-add under the bottom nav.
       if (rootRef.current) ro.observe(rootRef.current);
       if (paneRef.current) ro.observe(paneRef.current);
+      // The map's bottom bar / card: the attribution and the map buttons sit above it.
+      if (overlayRef.current) ro.observe(overlayRef.current);
       const nav = document.querySelector("[data-bottom-nav]");
       if (nav) ro.observe(nav);
     }
     return () => { window.clearTimeout(t); window.removeEventListener("resize", measure); ro?.disconnect(); };
-  }, [view, selectedStopId, selectedSegment, selectedNearbyId, entries.length, day?.id]);
+  }, [mapOpen, selectedStopId, selectedSegment, selectedNearbyId, entries.length, day?.id]);
 
 
   if (!day) return <div className="pt-6 text-center text-muted-foreground">יום לא נמצא</div>;
 
   const hasAnyEntries = entries.length > 0;
+  const nowStateOf = (id: string) =>
+    currentStopId === id ? "now" as const : nextStopId === id ? "next" as const : stopStates?.pastIds.has(id) ? "past" as const : undefined;
+  const mapBottomPad = overlayH ? overlayH + 24 : 48;
 
 
 
@@ -1164,7 +1211,7 @@ function DayDetail() {
           color: var(--accent-foreground);
         }
       `}</style>
-      {/* Day header — clean warm header in list mode, compact in map mode */}
+      {/* Day header */}
       {(() => {
         const totalLinked = entries.filter((e) => e.linked_recommendation_id).length;
         const visitedCount = entries.filter(
@@ -1173,13 +1220,10 @@ function DayDetail() {
         return (
           <div
             ref={headerRef}
-            className={
-              "day-header relative w-full bg-background border-b border-border " +
-              (view === "list" ? "py-1" : "py-1.5")
-            }
+            className="day-header relative w-full bg-background border-b border-border py-1"
             dir="rtl"
           >
-            <div className={"px-3 " + (view === "list" ? "day-header-list" : "flex items-center gap-1")}>
+            <div className="px-3 day-header-list">
               {/* Back — always first in RTL, 44×44 hit area */}
               <button
                 onClick={() => navigate({ to: "/itinerary" })}
@@ -1189,7 +1233,6 @@ function DayDetail() {
                 <ChevronRight size={20} />
               </button>
 
-              {view === "list" ? (
                 <>
                   <button
                     type="button"
@@ -1230,63 +1273,12 @@ function DayDetail() {
                     <MoreHorizontal size={18} />
                   </button>
                 </>
-              ) : (
-                <>
-                  <div className="min-w-0 flex-1">
-                    <h1 className="text-[15px] font-semibold leading-tight truncate text-foreground">
-                      יום {day.day_number}
-                    </h1>
-                    <p className="text-[10px] text-muted-foreground leading-snug truncate">
-                      {hebWeekday(day.date)}, {hebDate(day.date)}
-                    </p>
-                  </div>
-                  <DayWeatherLine city={day.city_label ?? null} date={day.date} />
-                  <button
-                    type="button"
-                    onClick={() => setMoreOpen(true)}
-                    aria-label="פעולות נוספות"
-                    className="shrink-0 w-11 h-11 rounded-full flex items-center justify-center text-muted-foreground active:bg-[color:var(--surface-2)] transition-colors"
-                  >
-                    <MoreHorizontal size={18} />
-                  </button>
-                </>
-              )}
             </div>
-            {view === "map" && <nav aria-label="מעבר בין ימי המסלול" className="flex items-center justify-between gap-2 px-3 pt-1">
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!previousDay}
-                aria-label={previousDay ? `יום קודם — יום ${previousDay.day_number}` : "יום קודם"}
-                onClick={() => {
-                  if (!previousDay) return;
-                  navigate({ to: "/itinerary/$dayId", params: { dayId: previousDay.id } });
-                }}
-              >
-                <ChevronRight aria-hidden="true" />
-                יום קודם
-              </Button>
-              <Button
-                type="button"
-                variant="ghost"
-                size="sm"
-                disabled={!nextDay}
-                aria-label={nextDay ? `יום הבא — יום ${nextDay.day_number}` : "יום הבא"}
-                onClick={() => {
-                  if (!nextDay) return;
-                  navigate({ to: "/itinerary/$dayId", params: { dayId: nextDay.id } });
-                }}
-              >
-                יום הבא
-                <ChevronRight className="rotate-180" aria-hidden="true" />
-              </Button>
-            </nav>}
           </div>
         );
       })()}
 
-      {view === "list" && !editingCity ? (
+      {!editingCity ? (
         <div className="day-city px-4 pt-1" dir="rtl">
           <div className="day-city-row day-city-row-compact flex items-center gap-2">
             <button
@@ -1305,14 +1297,14 @@ function DayDetail() {
             { key: "list", label: "מסלול" },
             { key: "map", label: "מפה" },
           ] as const).map((t) => {
-            const active = view === t.key;
+            const active = t.key === "list";
             return (
               <button
                 key={t.key}
                 role="tab"
                 aria-selected={active}
                 type="button"
-                onClick={() => (t.key === "map" ? showMap() : showList())}
+                onClick={() => { if (t.key === "map") showMap(); }}
                 className={
                   "min-h-10 rounded-full text-[13px] font-medium transition-colors " +
                   (active ? "bg-[color:var(--accent)] text-white shadow-sm" : "text-muted-foreground")
@@ -1378,21 +1370,21 @@ function DayDetail() {
 
       <DayDocumentsRow date={day.date} className="px-4 pt-1.5" />
 
-      {!(view === "list" && !editingCity) && (
+      {editingCity && (
       <div className="day-tabs-wrap px-4 pt-1.5" dir="rtl">
         <div className="day-view-tabs inline-grid grid-cols-2 gap-0.5 p-0.5 rounded-full bg-[color:var(--surface-2)] border border-border w-full max-w-[240px]" role="tablist">
           {([
             { key: "list", label: "מסלול" },
             { key: "map", label: "מפה" },
           ] as const).map((t) => {
-            const active = view === t.key;
+            const active = t.key === "list";
             return (
               <button
                 key={t.key}
                 role="tab"
                 aria-selected={active}
                 type="button"
-                onClick={() => (t.key === "map" ? showMap() : showList())}
+                onClick={() => { if (t.key === "map") showMap(); }}
                 className={
                   "min-h-10 rounded-full text-[13px] font-medium transition-colors " +
                   (active ? "bg-[color:var(--accent)] text-white shadow-sm" : "text-muted-foreground")
@@ -1407,7 +1399,7 @@ function DayDetail() {
 
       )}
 
-      {view === "list" && optimize.isSuboptimal && !zigzagDismissed && (
+      {optimize.isSuboptimal && !zigzagDismissed && (
         <div className="mx-4 mt-2 rounded-xl border border-amber-200 bg-amber-50 dark:border-amber-900/50 dark:bg-amber-950/40 px-3.5 py-3">
           <div className="text-[13px] font-medium text-amber-800 dark:text-amber-200">⚠️ סדר המסלול לא אופטימלי</div>
           <div className="text-[11px] text-amber-600 dark:text-amber-400 mt-1">
@@ -1433,150 +1425,7 @@ function DayDetail() {
         </div>
       )}
 
-      {view === "map" ? (
-        <div
-          ref={paneRef}
-          className="relative mt-2 [&_.leaflet-bottom]:!bottom-[var(--map-card-h)]"
-          style={{
-            height: paneH ? `${paneH}px` : "calc(100dvh - 220px)",
-            ["--map-card-h" as string]: `${overlayH}px`,
-          } as React.CSSProperties}
-        >
-          {mapStops.length > 0 || nearbyResult?.anchorKind === "hotel" ? (
-            <ClientOnly>
-            <Suspense fallback={null}>
-            <DayMap
-              stops={mapStops}
-              plan={mapPlan}
-              highlightId={selectedStopId}
-              segmentIds={selectedSegment}
-              bottomPadding={overlayH ? overlayH + 24 : 48}
-              onPinTap={(id) => { setSelectedSegment(null); setSelectedNearbyId(null); setSelectedStopId(id); }}
-              {...(nearbyPins
-                ? {
-                    nearby: nearbyPins,
-                    nearbyAnchor: nearbyResult?.anchorKind === "hotel" && nearbyResult.anchors[0]
-                      ? { lat: nearbyResult.anchors[0].lat, lng: nearbyResult.anchors[0].lng, title: nearbyResult.anchors[0].title }
-                      : null,
-                    selectedNearbyId,
-                    onNearbyTap: (id: string) => { setSelectedStopId(null); setSelectedSegment(null); setSelectedNearbyId(id); },
-                  }
-                : {})}
-            />
-            </Suspense>
-            </ClientOnly>
-          ) : (
-            <div className="w-full h-full bg-muted/40 flex flex-col items-center justify-center text-center gap-2 px-6">
-              <MapIcon size={28} className="text-muted-foreground" />
-              <div className="text-sm text-muted-foreground">אין תחנות עם מיקום להצגה במפה</div>
-              <div className="text-[11px] text-muted-foreground">התחנות ללא מיקום נשארות ברשימת המסלול.</div>
-            </div>
-          )}
-
-          {/* Nearby saved recommendations — switch + status line */}
-          <div className="absolute left-3 top-3 z-[650] flex flex-col items-start gap-1.5 max-w-[60%]" dir="rtl">
-            <button
-              type="button"
-              role="switch"
-              aria-checked={showNearby}
-              onClick={() => setShowNearby((v) => !v)}
-              className="min-h-10 px-3 rounded-full bg-card/95 border border-border shadow-md text-[12px] font-medium inline-flex items-center gap-2"
-            >
-              <span
-                aria-hidden
-                className={`relative w-8 h-[18px] rounded-full transition-colors ${showNearby ? "bg-[color:var(--accent)]" : "bg-muted-foreground/40"}`}
-              >
-                <span className={`absolute top-[2px] w-[14px] h-[14px] rounded-full bg-white shadow transition-all ${showNearby ? "left-[16px]" : "left-[2px]"}`} />
-              </span>
-              הצג המלצות באזור
-            </button>
-            {nearbyResult && (
-              <div className="text-[11px] text-muted-foreground bg-card/95 border border-border rounded-xl px-2.5 py-1 shadow-sm" role="status">
-                {nearbyResult.anchorKind === "none"
-                  ? "אין תחנות עם מיקום ביום הזה"
-                  : nearbyResult.items.length === 0
-                    ? `אין המלצות שמורות עד ${DAY_NEARBY_RECS_KM} ק״מ${nearbyResult.anchorKind === "hotel" ? " מהמלון" : ""}`
-                    : `${nearbyResult.items.length === 1 ? "המלצה אחת" : `${nearbyResult.items.length} המלצות`} עד ${DAY_NEARBY_RECS_KM} ק״מ${nearbyResult.anchorKind === "hotel" ? " מהמלון" : ""}`}
-              </div>
-            )}
-          </div>
-
-          {/* A selected segment's line is a driving estimate — label it plainly. */}
-          {selectedSegment && !selectedEntry && (
-            <div
-              className="absolute left-3 z-[500] text-[10px] text-muted-foreground bg-card/90 border border-border rounded-full py-1 px-2.5"
-              style={{ bottom: `calc(var(--map-card-h) + 26px)` }}
-              dir="rtl"
-            >
-              מסלול נהיגה משוער
-            </div>
-          )}
-
-
-          {/* Selected stop card */}
-          {selectedEntry && (
-            <MapStopCard
-              cardRef={overlayRef}
-              entry={selectedEntry}
-              pinIndex={stopIndexById[selectedEntry.id] ?? null}
-              onClose={() => setSelectedStopId(null)}
-              onEdit={() => setEditEntry(selectedEntry)}
-              onMore={() => setDetailsFor(selectedEntry)}
-            />
-          )}
-
-          {/* Selected nearby recommendation card */}
-          {!selectedEntry && !selectedSegment && selectedNearby && (
-            <NearbyRecCard
-              cardRef={overlayRef}
-              item={selectedNearby}
-              adding={addNearby.isPending}
-              onAdd={() => addNearbyToDay(selectedNearby.rec)}
-              onClose={() => setSelectedNearbyId(null)}
-            />
-          )}
-
-          {/* Selected segment card */}
-          {!selectedEntry && selectedSegment && (() => {
-            const from = entries.find((e) => e.id === selectedSegment.fromId);
-            const to = entries.find((e) => e.id === selectedSegment.toId);
-            const a = from ? coordsOf(from) : null;
-            const b = to ? coordsOf(to) : null;
-            if (!from || !to) return null;
-            return (
-              <div
-                ref={overlayRef}
-                className="absolute inset-x-0 bottom-0 z-[600] bg-card border-t border-border rounded-t-2xl px-4 pt-3 shadow-lg"
-                style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
-                dir="rtl"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <div className="text-[14px] font-semibold">אפשרויות הגעה</div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSelectedSegment(null)}
-                    aria-label="סגור"
-                    className="w-9 h-9 -mt-1 rounded-full flex items-center justify-center text-muted-foreground shrink-0"
-                  >
-                    <X size={16} />
-                  </button>
-                </div>
-                <div className="pt-2 overflow-y-auto overscroll-contain" style={{ maxHeight: paneH ? Math.round(paneH * 0.45) : 220 }}>
-                  {a && b ? (
-                    <SegmentOptions a={a} b={b} from={from} to={to} isJapan={isJapan} city={day.city_label ?? ""} />
-                  ) : (
-                    <div className="text-[12px] text-muted-foreground pb-2">
-                      לאחת התחנות אין מיקום שמור, ולכן אי אפשר להציג את המעבר במפה או לפתוח ניווט.
-                    </div>
-                  )}
-                </div>
-              </div>
-            );
-          })()}
-        </div>
-      ) : isLoading ? (
+      {isLoading ? (
         <div className="px-4 pt-3 space-y-2 animate-pulse">
           {[0, 1, 2].map((i) => <div key={i} className="h-20 bg-card border border-border rounded-2xl" />)}
         </div>
@@ -1687,9 +1536,7 @@ function DayDetail() {
                           nextTime={entries[idx + 1]?.time_of_day ?? null}
                           sequenceNumber={idx + 1}
                           highlighted={highlightId === e.id}
-                          nowState={
-                            currentStopId === e.id ? "now" : nextStopId === e.id ? "next" : stopStates?.pastIds.has(e.id) ? "past" : undefined
-                          }
+                          nowState={nowStateOf(e.id)}
                           nowLabel={
                             currentStopId === e.id
                               ? nextStopId ? `עכשיו · מ-${e.time_of_day?.slice(0, 5)}` : "האחרונה להיום"
@@ -1736,6 +1583,201 @@ function DayDetail() {
             </button>
           </div>
 
+        </div>
+      )}
+
+      {/* Full-screen day map (?view=map), over the list. Below BottomSheet (z 1000), like StopMapSheet. */}
+      {mapOpen && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`מפת יום ${day.day_number}`}
+          dir="rtl"
+          data-day-map
+          onKeyDown={(ev) => {
+            if (ev.key !== "Escape") return;
+            if (selectedStopId || selectedSegment || selectedNearbyId) { setSelectedStopId(null); setSelectedSegment(null); setSelectedNearbyId(null); }
+            else closeMap();
+          }}
+          className="fixed inset-0 z-[900] flex flex-col bg-surface text-foreground"
+        >
+          <header className="flex shrink-0 items-center gap-1 border-b border-border bg-surface px-2 pt-[env(safe-area-inset-top)]">
+            <button ref={mapCloseRef} type="button" onClick={closeMap} aria-label="סגור מפה" data-day-map-close
+              className="flex h-12 w-12 shrink-0 items-center justify-center rounded-full">
+              <X size={20} />
+            </button>
+            <button type="button" disabled={!previousDay} onClick={() => previousDay && showMapDay(previousDay.id)}
+              aria-label={previousDay ? `יום קודם — יום ${previousDay.day_number}` : "יום קודם"}
+              className="flex h-12 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground disabled:opacity-30">
+              <ChevronRight size={20} aria-hidden="true" />
+            </button>
+            <div className="min-w-0 flex-1 truncate text-center text-[15px] font-semibold">
+              יום {day.day_number} <span className="text-[12px] font-normal text-muted-foreground">· {hebWeekday(day.date)}, {hebDate(day.date)}</span>
+            </div>
+            <button type="button" disabled={!nextDay} onClick={() => nextDay && showMapDay(nextDay.id)}
+              aria-label={nextDay ? `יום הבא — יום ${nextDay.day_number}` : "יום הבא"}
+              className="flex h-12 w-11 shrink-0 items-center justify-center rounded-full text-muted-foreground disabled:opacity-30">
+              <ChevronRight size={20} className="rotate-180" aria-hidden="true" />
+            </button>
+            <span className="w-12 shrink-0" aria-hidden />
+          </header>
+          {/* --map-card-h lifts the OpenStreetMap / Carto credit above the bar or card. */}
+          <div
+            className="relative min-h-0 flex-1 [&_.leaflet-bottom]:!bottom-[var(--map-card-h)]"
+            style={{ ["--map-card-h" as string]: `${overlayH}px` } as React.CSSProperties}
+          >
+            {isLoading ? (
+              <MapSkeleton />
+            ) : mapStops.length > 0 || nearbyResult?.anchorKind === "hotel" ? (
+              <ClientOnly>
+              <Suspense fallback={<MapSkeleton />}>
+              <DayMap
+                key={dayId}
+                fullScreen
+                stops={mapStops}
+                plan={mapPlan}
+                highlightId={selectedStopId}
+                segmentIds={selectedSegment}
+                bottomPadding={mapBottomPad}
+                onPinTap={(id) => { setSelectedSegment(null); setSelectedNearbyId(null); setSelectedStopId(id); }}
+                {...(nearbyPins
+                  ? {
+                      nearby: nearbyPins,
+                      nearbyAnchor: nearbyResult?.anchorKind === "hotel" && nearbyResult.anchors[0]
+                        ? { lat: nearbyResult.anchors[0].lat, lng: nearbyResult.anchors[0].lng, title: nearbyResult.anchors[0].title }
+                        : null,
+                      selectedNearbyId,
+                      onNearbyTap: (id: string) => { setSelectedStopId(null); setSelectedSegment(null); setSelectedNearbyId(id); },
+                    }
+                  : {})}
+              />
+              </Suspense>
+              </ClientOnly>
+            ) : (
+              <div className="w-full h-full bg-muted/40 flex flex-col items-center justify-center text-center gap-2 px-6">
+                <MapIcon size={28} className="text-muted-foreground" />
+                <div className="text-sm text-muted-foreground">אין תחנות עם מיקום להצגה במפה</div>
+                <div className="text-[11px] text-muted-foreground">התחנות ללא מיקום נשארות ברשימת המסלול.</div>
+              </div>
+            )}
+
+            {/* Nearby saved recommendations — third button of the stack, count on it */}
+            <button
+              type="button"
+              aria-pressed={showNearby}
+              aria-label={showNearby ? "הסתרת המלצות באזור" : "הצגת המלצות באזור"}
+              onClick={() => setShowNearby((v) => !v)}
+              className={
+                "absolute right-3 z-[500] flex h-11 w-11 items-center justify-center rounded-full border shadow-[0_2px_8px_rgba(0,0,0,0.25)] " +
+                (showNearby ? "border-transparent bg-[#6C63FF] text-white" : "border-black/15 bg-white text-[#6C63FF]")
+              }
+              style={{ bottom: Math.max(16, mapBottomPad + 8) + 2 * 52 }}
+            >
+              <Star size={18} aria-hidden />
+              {nearbyResult && nearbyResult.items.length > 0 && (
+                <span className="absolute -left-1 -top-1 flex h-5 min-w-5 items-center justify-center rounded-full border border-white bg-[#C8432E] px-1 text-[11px] font-bold tabular-nums text-white">
+                  {nearbyResult.items.length}
+                </span>
+              )}
+            </button>
+            {nearbyResult && nearbyResult.items.length === 0 && (
+              <div className="absolute left-3 top-3 z-[500] max-w-[70%] rounded-full border border-border bg-card/95 px-3 py-1.5 text-[12px] text-muted-foreground shadow-sm" role="status" dir="rtl">
+                {nearbyResult.anchorKind === "none"
+                  ? "אין תחנות עם מיקום ביום הזה"
+                  : `אין המלצות שמורות עד ${DAY_NEARBY_RECS_KM} ק״מ${nearbyResult.anchorKind === "hotel" ? " מהמלון" : ""}`}
+              </div>
+            )}
+
+            {/* A selected segment's line is a driving estimate — label it plainly. */}
+            {selectedSegment && !selectedEntry && (
+              <div
+                className="absolute left-3 z-[500] text-[10px] text-muted-foreground bg-card/90 border border-border rounded-full py-1 px-2.5"
+                style={{ bottom: `calc(var(--map-card-h) + 26px)` }}
+                dir="rtl"
+              >
+                מסלול נהיגה משוער
+              </div>
+            )}
+
+            {/* Selected stop card */}
+            {selectedEntry && (
+              <MapStopCard
+                cardRef={overlayRef}
+                entry={selectedEntry}
+                pinIndex={stopIndexById[selectedEntry.id] ?? null}
+                onClose={() => setSelectedStopId(null)}
+                onEdit={() => setEditEntry(selectedEntry)}
+                onMore={() => setDetailsFor(selectedEntry)}
+              />
+            )}
+
+            {/* Selected nearby recommendation card */}
+            {!selectedEntry && !selectedSegment && selectedNearby && (
+              <NearbyRecCard
+                cardRef={overlayRef}
+                item={selectedNearby}
+                adding={addNearby.isPending}
+                onAdd={() => addNearbyToDay(selectedNearby.rec)}
+                onClose={() => setSelectedNearbyId(null)}
+              />
+            )}
+
+            {/* Selected segment card */}
+            {!selectedEntry && selectedSegment && (() => {
+              const from = entries.find((e) => e.id === selectedSegment.fromId);
+              const to = entries.find((e) => e.id === selectedSegment.toId);
+              const a = from ? coordsOf(from) : null;
+              const b = to ? coordsOf(to) : null;
+              if (!from || !to) return null;
+              return (
+                <div
+                  ref={overlayRef}
+                  className="absolute inset-x-0 bottom-0 z-[600] bg-card border-t border-border rounded-t-2xl px-4 pt-3 shadow-lg"
+                  style={{ paddingBottom: "max(0.75rem, env(safe-area-inset-bottom))" }}
+                  dir="rtl"
+                >
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold">אפשרויות הגעה</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setSelectedSegment(null)}
+                      aria-label="סגור"
+                      className="w-9 h-9 -mt-1 rounded-full flex items-center justify-center text-muted-foreground shrink-0"
+                    >
+                      <X size={16} />
+                    </button>
+                  </div>
+                  <div className="pt-2 overflow-y-auto overscroll-contain" style={{ maxHeight: "38dvh" }}>
+                    {a && b ? (
+                      <SegmentOptions a={a} b={b} from={from} to={to} isJapan={isJapan} city={day.city_label ?? ""} />
+                    ) : (
+                      <div className="text-[12px] text-muted-foreground pb-2">
+                        לאחת התחנות אין מיקום שמור, ולכן אי אפשר להציג את המעבר במפה או לפתוח ניווט.
+                      </div>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Day's stops, collapsed to one line; a selected stop / place / segment card takes its place */}
+            {!selectedEntry && !selectedSegment && !selectedNearby && entries.length > 0 && (
+              <DayMapStopsBar
+                key={`bar-${dayId}`}
+                barRef={overlayRef}
+                rows={entries.map((e, i) => ({
+                  id: e.id, number: i + 1, title: e.title, time: e.time_of_day, state: nowStateOf(e.id), located: stopIndexById[e.id] != null,
+                }))}
+                nextNote={nextStopId ? untilLabel(entries.find((e) => e.id === nextStopId)?.time_of_day, nowHHMM) : null}
+                onPick={(row) => {
+                  if (row.located) setSelectedStopId(row.id);
+                  else setDetailsForId(row.id);
+                }}
+              />
+            )}
+          </div>
         </div>
       )}
 
