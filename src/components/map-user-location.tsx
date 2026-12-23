@@ -13,9 +13,9 @@ import type { GeoFailure } from "@/lib/geo";
 
 export type UserPos = { lat: number; lng: number };
 
-/** Direction beam behind the dot, pointing up (north); hidden until a heading turns it. */
+/** Direction beam from the center of the 16px dot, pointing up (north); hidden until a heading turns it. */
 const HEADING_BEAM =
-  `<div data-user-heading style="display:none;position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;">` +
+  `<div data-user-heading style="display:none;position:absolute;left:8px;top:8px;width:0;height:0;pointer-events:none;">` +
   `<svg width="72" height="72" viewBox="-36 -36 72 72" aria-hidden="true" style="position:absolute;left:-36px;top:-36px;">` +
   `<defs><radialGradient id="user-heading-beam" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="36">` +
   `<stop offset="0.25" stop-color="#2F7BD6" stop-opacity="0.75"/><stop offset="1" stop-color="#2F7BD6" stop-opacity="0"/></radialGradient></defs>` +
