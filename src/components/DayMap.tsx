@@ -862,7 +862,7 @@ export default function DayMap({
         <SizeWatcher />
         {fullScreen && <ZoomNames />}
         {/* Drawn outside FitBounds, so the user's dot never changes how the day's stops are framed. */}
-        <LiveUserLocation bottom={locateBottom} size={buttonSize} coveredBottom={fullScreen ? bottomPadding : 0} onGeoError={setGeoError} />
+        <LiveUserLocation showHeading bottom={locateBottom} size={buttonSize} coveredBottom={fullScreen ? bottomPadding : 0} onGeoError={setGeoError} />
 
         {/* Optional recommendations layer — separate from the route, numbering and clustering. */}
         {showAnchor && nearbyAnchor && (

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import { Circle, Marker, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { Locate, LocateFixed } from "lucide-react";
+import { useHeading } from "@/hooks/use-heading";
 import { useLivePosition } from "@/hooks/use-live-position";
 import type { GeoFailure } from "@/lib/geo";
 
@@ -12,12 +13,24 @@ import type { GeoFailure } from "@/lib/geo";
 
 export type UserPos = { lat: number; lng: number };
 
-/** `stale`: grey, for a last known position the device cannot refresh right now. */
-export function userLocationIcon(stale = false): L.DivIcon {
+/** Direction beam behind the dot, pointing up (north); hidden until a heading turns it. */
+const HEADING_BEAM =
+  `<div data-user-heading style="display:none;position:absolute;left:50%;top:50%;width:0;height:0;pointer-events:none;">` +
+  `<svg width="72" height="72" viewBox="-36 -36 72 72" aria-hidden="true" style="position:absolute;left:-36px;top:-36px;">` +
+  `<defs><radialGradient id="user-heading-beam" gradientUnits="userSpaceOnUse" cx="0" cy="0" r="36">` +
+  `<stop offset="0.25" stop-color="#2F7BD6" stop-opacity="0.75"/><stop offset="1" stop-color="#2F7BD6" stop-opacity="0"/></radialGradient></defs>` +
+  `<path d="M0 0 L-20 -30 A36 36 0 0 1 20 -30 Z" fill="url(#user-heading-beam)"/>` +
+  `<path d="M0 -21 L-6 -13 L6 -13 Z" fill="#2F7BD6" stroke="#fff" stroke-width="1.5" stroke-linejoin="round"/></svg></div>`;
+
+/**
+ * `stale`: grey, for a last known position the device cannot refresh right now.
+ * `beam`: carries the direction beam (LiveUserLocation turns it).
+ */
+export function userLocationIcon(stale = false, beam = false): L.DivIcon {
   const [color, halo] = stale ? ["#8A9099", "rgba(138,144,153,0.3)"] : ["#4A90E2", "rgba(74,144,226,0.3)"];
   return L.divIcon({
     className: "",
-    html: `<div data-user-dot="${stale ? "stale" : "live"}" style="width:16px;height:16px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 0 0 4px ${halo};"></div>`,
+    html: (beam ? HEADING_BEAM : "") + `<div data-user-dot="${stale ? "stale" : "live"}" style="${beam ? "position:relative;" : ""}width:16px;height:16px;border-radius:50%;background:${color};border:3px solid #fff;box-shadow:0 0 0 4px ${halo};"></div>`,
     iconSize: [16, 16],
     iconAnchor: [8, 8],
   });
@@ -96,12 +109,19 @@ export function LiveUserLocation({
   bottom,
   size,
   coveredBottom = 0,
+  showHeading = false,
   onGeoError,
 }: {
   bottom: number;
   size?: number;
   /** Height of the map covered from below (bar / card): the user is centered in what is left. */
   coveredBottom?: number;
+  /**
+   * A beam in the direction the device faces. Without a compass, permission or a reading relative
+   * to north there is only the dot. Where motion access is needed (iOS) it is asked on a tap that comes after
+   * the position is known, so two permission prompts never open together.
+   */
+  showHeading?: boolean;
   onGeoError: (kind: GeoFailure) => void;
 }) {
   const map = useMap();
@@ -139,7 +159,15 @@ export function LiveUserLocation({
     map.setView(center, zoom, { animate: !prefersReducedMotion() });
   }, [following, pos, coveredBottom, zoomTick, map]);
 
-  const icon = useMemo(() => userLocationIcon(stale), [stale]);
+  const icon = useMemo(() => userLocationIcon(stale, showHeading), [stale, showHeading]);
+  const markerRef = useRef<L.Marker | null>(null);
+  // Turned directly on the marker's element: the compass reports far more often than React should render.
+  const { askPermission } = useHeading(showHeading && !!pos && !stale, (deg) => {
+    const beam = markerRef.current?.getElement()?.querySelector<HTMLElement>("[data-user-heading]");
+    if (!beam) return;
+    beam.style.display = deg == null ? "none" : "block";
+    if (deg != null) beam.style.transform = `rotate(${deg.toFixed(1)}deg)`;
+  });
   return (
     <>
       {pos?.accuracy != null && (
@@ -150,7 +178,7 @@ export function LiveUserLocation({
           pathOptions={{ color: stale ? "#8A9099" : "#4A90E2", weight: 1, opacity: 0.4, fillOpacity: 0.1 }}
         />
       )}
-      {pos && <Marker position={[pos.lat, pos.lng]} icon={icon} zIndexOffset={1000} interactive={false} />}
+      {pos && <Marker ref={markerRef} position={[pos.lat, pos.lng]} icon={icon} zIndexOffset={1000} interactive={false} />}
       <LocateButton
         userPos={pos}
         bottom={bottom}
@@ -158,6 +186,7 @@ export function LiveUserLocation({
         following={following}
         onNoGeo={request}
         onPress={() => {
+          if (showHeading && pos) askPermission();
           zoomIn.current = true;
           setFollowing(true);
           setZoomTick((n) => n + 1);
