@@ -42,20 +42,17 @@ export function todayTimeAnchors<T extends TodayStopInput>(
 
 /**
  * All of today's stops in itinerary order (display_order; ties keep the loaded order).
- * A timed stop is "past" once its time has been reached, except the latest reached one,
- * which is the current activity (same rule as the Live Now card). Untimed stops are never past.
- * Nothing is hidden or reordered by time.
+ * "Past" is the one `todayStopStates` gives, so with the same `isNav` (isNavigable) the home list,
+ * the home card, the day list and the map agree. Nothing is hidden or reordered by time.
  */
 export function todayStopsTimeline<T extends TodayStopInput>(
   entries: T[],
   currentHHMM: string,
+  isNav: (entry: T) => boolean = () => true,
 ): TodayStop<T>[] {
-  const { ordered, reached } = todayTimeAnchors(entries, currentHHMM);
-  return ordered.map((entry, position) => ({
-    entry,
-    position,
-    past: !!entry.time_of_day && (entry.time_of_day ?? "").slice(0, 5) <= currentHHMM && position !== reached,
-  }));
+  const { ordered } = todayTimeAnchors(entries, currentHHMM, isNav);
+  const { pastIds } = todayStopStates(entries, currentHHMM, isNav);
+  return ordered.map((entry, position) => ({ entry, position, past: pastIds.has(entry.id) }));
 }
 
 export type TodayCardRow<T> = {

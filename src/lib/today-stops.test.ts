@@ -64,6 +64,30 @@ describe("todayStopsTimeline", () => {
       ["cafe", false],
     ]);
   });
+
+  test("a note whose time has come does not dim the current stop (home list = card = day list)", () => {
+    const list = [
+      { ...e("museum", 0, "09:00"), google_maps_url: "https://maps.app.goo.gl/a" },
+      { ...e("lunch", 1, "12:00"), google_maps_url: "https://maps.app.goo.gl/b" },
+      e("buy tickets", 2, "12:30"),
+      { ...e("park", 3, "15:00"), google_maps_url: "https://maps.app.goo.gl/c" },
+    ];
+    const isNav = (x: { google_maps_url?: string }) => !!x.google_maps_url;
+    expect(todayStopsTimeline(list, "13:00", isNav).map((s) => [s.entry.id, s.past])).toEqual([
+      ["museum", true],
+      ["lunch", false],
+      ["buy tickets", false],
+      ["park", false],
+    ]);
+    // Minute by minute: the card's current stop is never dimmed, and dimming is todayStopStates'.
+    for (let m = 0; m < 24 * 60; m++) {
+      const now = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      const past = new Set(todayStopsTimeline(list, now, isNav).filter((s) => s.past).map((s) => s.entry.id));
+      const card = todayCardPlan(list, now, isNav);
+      if (card.reached != null) expect(past.has(card.ordered[card.reached].id)).toBe(false);
+      expect(past).toEqual(todayStopStates(list, now, isNav).pastIds);
+    }
+  });
 });
 
 describe("todayCardPlan (home card rows + 'ועוד N')", () => {

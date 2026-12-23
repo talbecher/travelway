@@ -95,7 +95,7 @@ export function TodayStopsList({
     return () => window.clearInterval(timer);
   }, []);
   const now = hhmmNow(clock);
-  const stops = useMemo(() => todayStopsTimeline(entries, now), [entries, now]);
+  const stops = useMemo(() => todayStopsTimeline(entries, now, isNavigable), [entries, now]);
   if (stops.length === 0) return null;
 
   return (
