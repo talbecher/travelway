@@ -1,9 +1,9 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { MapContainer, TileLayer, Marker, Circle, useMap, useMapEvents } from "react-leaflet";
 import L from "leaflet";
 import { TYPE_PIN_COLOR } from "@/lib/coords";
-import { GeoErrorBubble, LocateButton, userLocationIcon, type UserPos } from "@/components/map-user-location";
-import { autoLocateIfGranted } from "@/lib/geo-permission";
+import { GeoErrorBubble, LiveUserLocation, stopFollowingUser } from "@/components/map-user-location";
+import type { GeoFailure } from "@/lib/geo";
 
 /**
  * Leaflet map for one day stop and the saved recommendations around it ("הצג במפה").
@@ -103,6 +103,7 @@ function FocusSelected({ rec, bottomPadding }: { rec: FocusRec | null; bottomPad
   const key = rec ? `${rec.id}:${rec.lat},${rec.lng}` : "";
   useEffect(() => {
     if (!rec) return;
+    stopFollowingUser(map);
     const timer = setTimeout(() => {
       try {
         const zoom = map.getZoom();
@@ -133,6 +134,7 @@ function RecenterButton({ stop, bottom }: { stop: FocusStop; bottom: number }) {
       onClick={(e) => {
         e.preventDefault();
         e.stopPropagation();
+        stopFollowingUser(map);
         map.setView([stop.lat, stop.lng], 15, { animate: !prefersReducedMotion() });
       }}
       aria-label="חזרה לתחנה"
@@ -147,45 +149,6 @@ function RecenterButton({ stop, bottom }: { stop: FocusStop; bottom: number }) {
     >
       ★
     </button>
-  );
-}
-
-/** "My location": permission asked only on tap; never changes the initial framing. */
-function FocusLocate({ bottom, onGeoError }: { bottom: number; onGeoError: () => void }) {
-  const map = useMap();
-  const [pos, setPos] = useState<UserPos | null>(null);
-  const locatingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  // Permission already granted → show the dot on open, without moving the map (never prompts).
-  useEffect(() => autoLocateIfGranted((next) => setPos((cur) => cur ?? next)), []);
-  const request = () => {
-    if (locatingRef.current) return;
-    if (typeof navigator === "undefined" || !navigator.geolocation) { onGeoError(); return; }
-    locatingRef.current = true;
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        locatingRef.current = false;
-        if (!mountedRef.current) return;
-        const next = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setPos(next);
-        map.setView([next.lat, next.lng], 15, { animate: !prefersReducedMotion() });
-      },
-      () => {
-        locatingRef.current = false;
-        if (mountedRef.current) onGeoError();
-      },
-      { timeout: 8000, maximumAge: 60_000 },
-    );
-  };
-  return (
-    <>
-      {pos && <Marker position={[pos.lat, pos.lng]} icon={userLocationIcon()} zIndexOffset={1000} interactive={false} />}
-      <LocateButton userPos={pos} bottom={bottom} onNoGeo={request} size={44} />
-    </>
   );
 }
 
@@ -205,10 +168,10 @@ export default function StopFocusMap({
   /** Height covered by the bottom card, so controls and the focused pin stay clear of it. */
   bottomPadding?: number;
 }) {
-  const [geoError, setGeoError] = useState(false);
+  const [geoError, setGeoError] = useState<GeoFailure | null>(null);
   useEffect(() => {
     if (!geoError) return;
-    const t = setTimeout(() => setGeoError(false), 2500);
+    const t = setTimeout(() => setGeoError(null), 2500);
     return () => clearTimeout(t);
   }, [geoError]);
   const selected = recs.find((r) => r.id === selectedId) ?? null;
@@ -250,8 +213,8 @@ export default function StopFocusMap({
         <Marker position={[stop.lat, stop.lng]} icon={stopIcon(stop)} zIndexOffset={600} interactive={false} />
         <FocusSelected rec={selected} bottomPadding={bottomPadding} />
         <RecenterButton stop={stop} bottom={controlsBottom + 52} />
-        <FocusLocate bottom={controlsBottom} onGeoError={() => setGeoError(true)} />
-        {geoError && <GeoErrorBubble bottom={controlsBottom + 52} />}
+        <LiveUserLocation bottom={controlsBottom} size={44} coveredBottom={bottomPadding} onGeoError={setGeoError} />
+        {geoError && <GeoErrorBubble bottom={controlsBottom + 52} kind={geoError} />}
       </MapContainer>
     </div>
   );

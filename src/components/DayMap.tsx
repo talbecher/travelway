@@ -7,8 +7,8 @@ import "leaflet.markercluster/dist/MarkerCluster.css";
 import "leaflet.markercluster/dist/MarkerCluster.Default.css";
 import { Maximize2, X } from "lucide-react";
 import { TYPE_PIN_COLOR } from "@/lib/coords";
-import { GeoErrorBubble, LocateButton, userLocationIcon, type UserPos } from "@/components/map-user-location";
-import { autoLocateIfGranted } from "@/lib/geo-permission";
+import { GeoErrorBubble, LiveUserLocation, stopFollowingUser } from "@/components/map-user-location";
+import type { GeoFailure } from "@/lib/geo";
 import { useTrip } from "@/hooks/use-trip";
 import { tripMapView } from "@/lib/destination-profile";
 import type { DayMapPlan, MapStopRole } from "@/lib/day-map-plan";
@@ -297,6 +297,7 @@ function FocusNearby({ rec, bottomPadding }: { rec: MapNearbyRec | null; bottomP
   const key = rec ? `${rec.id}:${rec.lat},${rec.lng}` : "";
   useEffect(() => {
     if (!rec) return;
+    stopFollowingUser(map);
     const animate = !prefersReducedMotion();
     const timer = setTimeout(() => {
       try {
@@ -461,6 +462,7 @@ function FocusSelection({
   const key = segmentIds ? `seg:${segmentIds.fromId}|${segmentIds.toId}` : highlightId ? `stop:${highlightId}` : "";
   useEffect(() => {
     if (!map || !key) return;
+    stopFollowingUser(map);
     const animate = !prefersReducedMotion();
     const timer = setTimeout(() => {
       try {
@@ -539,6 +541,7 @@ function FocusRouteButton({ stops, bottomOffset = 16, size = 40 }: { stops: MapS
         e.preventDefault();
         e.stopPropagation();
         if (stops.length === 0) return;
+        stopFollowingUser(map);
         const animate = !prefersReducedMotion();
         if (stops.length === 1) {
           map.setView([stops[0].lat, stops[0].lng], 15, { animate });
@@ -655,50 +658,6 @@ const MAP_STYLE = `
 .custom-popup a.leaflet-popup-close-button { color: var(--muted-foreground, #9CA3AF); }
 `;
 
-/**
- * "My location" on the day map. Permission is asked only when the button is tapped; the dot is
- * drawn outside FitBounds, so it never changes how the day's stops are framed.
- */
-function DayLocate({ bottom, size, onGeoError }: { bottom: number; size?: number; onGeoError: () => void }) {
-  const map = useMap();
-  const [pos, setPos] = useState<UserPos | null>(null);
-  const locatingRef = useRef(false);
-  const mountedRef = useRef(true);
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => { mountedRef.current = false; };
-  }, []);
-  // Permission already granted → show the dot on open, without moving the map (never prompts).
-  useEffect(() => autoLocateIfGranted((next) => setPos((cur) => cur ?? next)), []);
-
-  const request = () => {
-    if (locatingRef.current) return;
-    if (typeof navigator === "undefined" || !navigator.geolocation) { onGeoError(); return; }
-    locatingRef.current = true;
-    navigator.geolocation.getCurrentPosition(
-      (p) => {
-        locatingRef.current = false;
-        if (!mountedRef.current) return;
-        const next = { lat: p.coords.latitude, lng: p.coords.longitude };
-        setPos(next);
-        map.setView([next.lat, next.lng], 15, { animate: !prefersReducedMotion() });
-      },
-      () => {
-        locatingRef.current = false;
-        if (mountedRef.current) onGeoError();
-      },
-      { timeout: 8000, maximumAge: 60_000 },
-    );
-  };
-
-  return (
-    <>
-      {pos && <Marker position={[pos.lat, pos.lng]} icon={userLocationIcon()} zIndexOffset={1000} interactive={false} />}
-      <LocateButton userPos={pos} bottom={bottom} onNoGeo={request} size={size} />
-    </>
-  );
-}
-
 export default function DayMap({
   stops,
   plan = null,
@@ -738,10 +697,10 @@ export default function DayMap({
   const { data: tripForView } = useTrip();
   const emptyView = tripMapView(tripForView?.destination_country);
   const [clusterIds, setClusterIds] = useState<string[] | null>(null);
-  const [geoError, setGeoError] = useState(false);
+  const [geoError, setGeoError] = useState<GeoFailure | null>(null);
   useEffect(() => {
     if (!geoError) return;
-    const t = setTimeout(() => setGeoError(false), 2500);
+    const t = setTimeout(() => setGeoError(null), 2500);
     return () => clearTimeout(t);
   }, [geoError]);
   const groupRef = useRef<ClusterGroupLike | null>(null);
@@ -902,7 +861,8 @@ export default function DayMap({
         <FocusRouteButton stops={validStops} bottomOffset={bottomPadding} size={buttonSize} />
         <SizeWatcher />
         {fullScreen && <ZoomNames />}
-        <DayLocate bottom={locateBottom} size={buttonSize} onGeoError={() => setGeoError(true)} />
+        {/* Drawn outside FitBounds, so the user's dot never changes how the day's stops are framed. */}
+        <LiveUserLocation bottom={locateBottom} size={buttonSize} coveredBottom={fullScreen ? bottomPadding : 0} onGeoError={setGeoError} />
 
         {/* Optional recommendations layer — separate from the route, numbering and clustering. */}
         {showAnchor && nearbyAnchor && (
@@ -926,7 +886,7 @@ export default function DayMap({
         {nearby && <FocusNearby rec={selectedNearby} bottomPadding={bottomPadding} />}
 
       </MapContainer>
-      {geoError && <GeoErrorBubble bottom={locateBottom + 48} />}
+      {geoError && <GeoErrorBubble bottom={locateBottom + 48} kind={geoError} />}
 
       {/* Overlapping stops — pick one instead of guessing */}
       {clusterStops.length > 0 && (
