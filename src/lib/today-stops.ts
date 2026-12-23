@@ -15,11 +15,13 @@ export function hhmmOf(d: Date): string {
  * Today's stops in itinerary order (display_order; ties keep the loaded order), with the two
  * time anchors: `reached` — the latest timed stop whose time has come (the current activity),
  * and `next` — the earliest timed stop still ahead. Positions index into `ordered`.
- * Times are compared as HH:MM; equal times keep itinerary order.
+ * Times are compared as HH:MM; equal times keep itinerary order. `isNav` limits which entries can
+ * be an anchor (default: all).
  */
 export function todayTimeAnchors<T extends TodayStopInput>(
   entries: T[],
   currentHHMM: string,
+  isNav: (entry: T) => boolean = () => true,
 ): { ordered: T[]; reached: number | null; next: number | null } {
   const ordered = entries
     .map((entry, index) => ({ entry, index }))
@@ -30,7 +32,7 @@ export function todayTimeAnchors<T extends TodayStopInput>(
   const hhmm = (e: T) => (e.time_of_day ?? "").slice(0, 5);
   const timed = ordered
     .map((entry, position) => ({ entry, position }))
-    .filter(({ entry }) => entry.time_of_day)
+    .filter(({ entry }) => entry.time_of_day && isNav(entry))
     .sort((a, b) => hhmm(a.entry).localeCompare(hhmm(b.entry)) || a.position - b.position);
   const reached =
     [...timed].reverse().find(({ entry }) => hhmm(entry) <= currentHHMM)?.position ?? null;
@@ -91,15 +93,10 @@ export function todayCardPlan<T extends TodayStopInput>(
   asides: { entry: T; position: number }[];
   asidesMore: number;
 } {
-  const { ordered } = todayTimeAnchors(entries, currentHHMM);
+  const { ordered, reached, next } = todayTimeAnchors(entries, currentHHMM, isNav);
   const hhmm = (e: T) => (e.time_of_day ?? "").slice(0, 5);
   const located = ordered.map((entry, position) => ({ entry, position })).filter(({ entry }) => isNav(entry));
-  const timed = located
-    .filter(({ entry }) => entry.time_of_day)
-    .sort((a, b) => hhmm(a.entry).localeCompare(hhmm(b.entry)) || a.position - b.position);
-  const reached = [...timed].reverse().find(({ entry }) => hhmm(entry) <= currentHHMM)?.position ?? null;
-  const next = timed.find(({ entry }) => hhmm(entry) > currentHHMM)?.position ?? null;
-  const hasTimes = timed.length > 0;
+  const hasTimes = reached != null || next != null;
   const rows: TodayCardRow<T>[] = hasTimes
     ? [
         ...(reached != null
@@ -145,12 +142,49 @@ export function remainingStopsLabel(n: number): string | null {
   return n === 1 ? "ועוד תחנה אחת בהמשך היום" : `ועוד ${n} תחנות בהמשך היום`;
 }
 
+export type TodayStopStates = {
+  /** The current activity (the latest reached stop); null before the first one. */
+  currentId: string | null;
+  /** The next activity; null after the last one. */
+  nextId: string | null;
+  /**
+   * Timed entries behind the current stop. Untimed entries are never past, and neither is a note
+   * whose time came after the current stop's (the home card's "גם בשעה זו").
+   */
+  pastIds: Set<string>;
+};
+
 /**
- * The day screen's "now" stop: the same current activity (`reached`) the home card shows.
- * Null before the first timed stop (and on a day without times) — nothing to scroll to;
- * after the last one it is the last timed stop.
+ * Today's current / next / past stops for the day screen (list and map). Current and next are the
+ * same anchors the home card shows (`todayCardPlan`), so pass the same `isNav` (isNavigable).
  */
-export function todayCurrentStopId<T extends TodayStopInput>(entries: T[], currentHHMM: string): string | null {
-  const { ordered, reached } = todayTimeAnchors(entries, currentHHMM);
-  return reached != null ? ordered[reached].id : null;
+export function todayStopStates<T extends TodayStopInput>(
+  entries: T[],
+  currentHHMM: string,
+  isNav: (entry: T) => boolean = () => true,
+): TodayStopStates {
+  const { ordered, reached, next } = todayTimeAnchors(entries, currentHHMM, isNav);
+  const currentId = reached != null ? ordered[reached].id : null;
+  const pastIds = new Set<string>();
+  const hhmm = (e: T) => (e.time_of_day ?? "").slice(0, 5);
+  ordered.forEach((entry, position) => {
+    const time = hhmm(entry);
+    if (!time || time > currentHHMM || position === reached) return;
+    const currentTime = reached != null ? hhmm(ordered[reached]) : null;
+    if (currentTime == null || time < currentTime || (time === currentTime && position < reached!)) pastIds.add(entry.id);
+  });
+  return { currentId, nextId: next != null ? ordered[next].id : null, pastIds };
+}
+
+/** "בעוד 40 דק׳" / "בעוד 1:20 שע׳" until a stop's time today; null when it is not ahead or not valid. */
+export function untilLabel(time: string | null | undefined, currentHHMM: string): string | null {
+  const minutes = (v: string | null | undefined) => {
+    const m = /^(\d{2}):(\d{2})/.exec(v ?? "");
+    return m ? Number(m[1]) * 60 + Number(m[2]) : null;
+  };
+  const at = minutes(time);
+  const now = minutes(currentHHMM);
+  if (at == null || now == null || at <= now) return null;
+  const left = at - now;
+  return left < 60 ? `בעוד ${left} דק׳` : `בעוד ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")} שע׳`;
 }
