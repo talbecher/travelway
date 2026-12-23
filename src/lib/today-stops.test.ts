@@ -1,7 +1,7 @@
 // @ts-nocheck -- bun:test types are not installed; no new dependency needed.
 import { describe, expect, test } from "bun:test";
 import { isNavigable as isNavigableEntry } from "./stop-kind";
-import { remainingStopsLabel, todayCardPlan, todayCurrentStopId, todayStopsTimeline } from "./today-stops";
+import { remainingStopsLabel, todayCardPlan, todayStopStates, todayStopsTimeline, untilLabel } from "./today-stops";
 
 const e = (id: string, display_order: number, time_of_day: string | null = null) => ({
   id,
@@ -131,23 +131,60 @@ describe("todayCardPlan (home card rows + 'ועוד N')", () => {
   });
 });
 
-describe("todayCurrentStopId (day screen scroll target)", () => {
+describe("todayStopStates (day screen: current, next, past)", () => {
   const list = [e("x", 0), e("a", 1, "09:00"), e("b", 2, "12:00"), e("c", 3, "15:00"), e("z", 4)];
-  test("before the first timed stop: none", () => {
-    expect(todayCurrentStopId(list, "08:59")).toBeNull();
+  const at = (now: string, l = list) => {
+    const s = todayStopStates(l, now);
+    return [s.currentId, s.nextId, [...s.pastIds]];
+  };
+  test("before the first timed stop: next only", () => {
+    expect(at("08:59")).toEqual([null, "a", []]);
   });
-  test("between stops: the latest one whose time came", () => {
-    expect(todayCurrentStopId(list, "12:00")).toBe("b");
-    expect(todayCurrentStopId(list, "14:59")).toBe("b");
+  test("between stops: the latest one whose time came, the rest behind it past", () => {
+    expect(at("12:00")).toEqual(["b", "c", ["a"]]);
+    expect(at("14:59")).toEqual(["b", "c", ["a"]]);
   });
-  test("after the last: the last timed stop", () => {
-    expect(todayCurrentStopId(list, "23:00")).toBe("c");
+  test("after the last: the last timed stop is current, no next", () => {
+    expect(at("23:00")).toEqual(["c", null, ["a", "b"]]);
   });
-  test("no times: none", () => {
-    expect(todayCurrentStopId([e("a", 0), e("b", 1)], "12:00")).toBeNull();
+  test("no times: nothing marked", () => {
+    expect(at("12:00", [e("a", 0), e("b", 1)])).toEqual([null, null, []]);
   });
-  test("matches the home card's current row", () => {
-    expect(todayCardPlan(list, "13:00").rows[0].entry.id).toBe(todayCurrentStopId(list, "13:00"));
+  test("two stops at the same time: the later one in the itinerary is current", () => {
+    expect(at("10:00", [e("a", 0, "10:00"), e("b", 1, "10:00")])).toEqual(["b", null, ["a"]]);
+  });
+  test("times out of itinerary order", () => {
+    expect(at("12:30", [e("a", 0, "15:00"), e("b", 1, "09:00"), e("c", 2, "12:00")])).toEqual(["c", "a", ["b"]]);
+  });
+  test("same current and next as the home card at every minute, with entries that are not navigable", () => {
+    const mixed = [
+      { ...e("n0", 0, "08:00"), loc: false }, { ...e("a", 1, "09:00"), loc: true }, { ...e("n1", 2, "10:00"), loc: false },
+      { ...e("b", 3, "12:00:00"), loc: true }, { ...e("u", 4), loc: true }, { ...e("c", 5, "11:00"), loc: true }, { ...e("n2", 6, "18:00"), loc: false },
+    ];
+    const isNav = (x: { loc: boolean }) => x.loc;
+    for (let m = 0; m < 24 * 60; m++) {
+      const now = `${String(Math.floor(m / 60)).padStart(2, "0")}:${String(m % 60).padStart(2, "0")}`;
+      const card = todayCardPlan(mixed, now, isNav);
+      const day = todayStopStates(mixed, now, isNav);
+      expect(day.currentId).toBe(card.reached != null ? card.ordered[card.reached].id : null);
+      expect(day.nextId).toBe(card.next != null ? card.ordered[card.next].id : null);
+    }
+    // The note at 10:00 is not the current stop: the located one before it stays current.
+    expect(todayStopStates(mixed, "10:30", isNav).currentId).toBe("a");
+    // That note is still going on, not past; the 08:00 one is.
+    expect([...todayStopStates(mixed, "10:30", isNav).pastIds]).toEqual(["n0"]);
+    expect([...todayStopStates(mixed, "08:30", isNav).pastIds]).toEqual(["n0"]);
+  });
+});
+
+describe("untilLabel", () => {
+  test("minutes, hours, and nothing when not ahead", () => {
+    expect(untilLabel("14:00", "13:20")).toBe("בעוד 40 דק׳");
+    expect(untilLabel("14:00:00", "13:00")).toBe("בעוד 1:00 שע׳");
+    expect(untilLabel("14:00", "11:55")).toBe("בעוד 2:05 שע׳");
+    expect(untilLabel("14:00", "14:00")).toBeNull();
+    expect(untilLabel(null, "14:00")).toBeNull();
+    expect(untilLabel("abc", "14:00")).toBeNull();
   });
 });
 

@@ -47,7 +47,7 @@ import { WeatherIcon } from "@/components/WeatherIcon";
 import { DateField } from "@/components/DateField";
 import { HotelForm, type Hotel } from "@/components/HotelForm";
 import { formHasLocation, locationSaveRule, storedHadLocation } from "@/lib/entry-location-rule";
-import { missingLocation } from "@/lib/stop-kind";
+import { isNavigable, missingLocation } from "@/lib/stop-kind";
 import { syncHotelToItinerary } from "@/lib/hotels";
 import { ExportAISheet } from "@/components/ExportAISheet";
 import { ImportAISheet } from "@/components/ImportAISheet";
@@ -65,7 +65,7 @@ import { generateDayAIPrompt } from "@/lib/export-to-ai";
 import { useBaseCurrency } from "@/lib/currency";
 import { useTodayKey } from "@/hooks/use-today-key";
 import { isReloadedEntry } from "@/lib/document-entry";
-import { hhmmOf, todayCurrentStopId } from "@/lib/today-stops";
+import { hhmmOf, todayStopStates, untilLabel } from "@/lib/today-stops";
 import { Sparkles, Download, History, MoreHorizontal, Compass, Clock } from "lucide-react";
 import { DayShareSheet } from "@/components/itinerary/DayShareSheet";
 import { DiscoverSheet, useDiscoverAccess, type AddToDayResult } from "@/components/discover/DiscoverSheet";
@@ -820,7 +820,7 @@ function DayDetail() {
     setSegmentSheet((cur) => (cur && (!ids.has(cur.fromId) || !ids.has(cur.toId)) ? null : cur));
   }, [entries]);
 
-  // Today's day: the current stop (same "reached" rule as the home card) is marked in the list,
+  // Today's day: the current, next and past stops (same rule as the home card) are marked in the list,
   // and a fresh visit / reload opens the list on it. A history entry with a saved position (back,
   // forward) keeps that position; the decision is taken once per entry, on its first render.
   const todayKey = useTodayKey();
@@ -832,10 +832,12 @@ function DayDetail() {
     const timer = window.setInterval(() => setNowHHMM(hhmmOf(new Date())), 60_000);
     return () => window.clearInterval(timer);
   }, [isTripToday]);
-  const currentStopId = useMemo(
-    () => (isTripToday ? todayCurrentStopId(entries, nowHHMM) : null),
+  const stopStates = useMemo(
+    () => (isTripToday ? todayStopStates(entries, nowHHMM, isNavigable) : null),
     [isTripToday, entries, nowHHMM],
   );
+  const currentStopId = stopStates?.currentId ?? null;
+  const nextStopId = stopStates?.nextId ?? null;
   const router = useRouter();
   const entryKey = router.latestLocation.state.__TSR_key ?? router.latestLocation.href;
   const windowRestore = useElementScrollRestoration({
@@ -1089,6 +1091,28 @@ function DayDetail() {
         }
         .day-visual-preview .day-stop-meta > span[dir="ltr"] {
           font-size: 13px; font-weight: 800; color: var(--foreground);
+        }
+        .day-visual-preview .day-stop-now-chip {
+          display: inline-flex; align-items: center; min-height: 20px; margin-bottom: 4px; padding-inline: 8px;
+          border-radius: 999px; font-size: 12px; font-weight: 700; line-height: 1.2;
+          color: var(--accent-text); border: 1px solid color-mix(in oklab, var(--accent-text) 45%, transparent);
+        }
+        .day-visual-preview .day-stop[data-now="now"] .day-stop-card {
+          background: var(--accent-soft); border: 2px solid var(--accent) !important;
+        }
+        .day-visual-preview .day-stop[data-now="now"] .day-stop-now-chip {
+          background: var(--accent-text); color: var(--card); border-color: transparent;
+        }
+        .day-visual-preview .day-stop[data-now="now"] .day-stop-rail > span {
+          background: var(--accent-text); color: var(--card); border-color: var(--accent-text);
+        }
+        /* Past stops: the picture and weight fade, the text keeps a readable colour. */
+        .day-visual-preview .day-stop[data-now="past"] :is(.day-stop-card img, .day-stop-icon) { opacity: .5; }
+        .day-visual-preview .day-stop[data-now="past"] .day-stop-card { background: transparent; }
+        .day-visual-preview .day-stop[data-now="past"] .entry-title { font-weight: 500; color: var(--muted-foreground); }
+        .day-visual-preview .day-stop[data-now="past"] .day-stop-meta > span[dir="ltr"] { font-weight: 600; color: var(--muted-foreground); }
+        .day-visual-preview .day-stop[data-now="past"] .day-stop-rail > span {
+          border-color: var(--border); color: var(--muted-foreground);
         }
         .day-visual-preview .day-segment { padding-inline-start: 32px; min-height: 26px; }
         .day-visual-preview .day-segment-hint {
@@ -1664,7 +1688,16 @@ function DayDetail() {
                           sequenceNumber={idx + 1}
                           pinIndex={stopIndexById[e.id] ?? null}
                           highlighted={highlightId === e.id}
-                          isCurrent={currentStopId === e.id}
+                          nowState={
+                            currentStopId === e.id ? "now" : nextStopId === e.id ? "next" : stopStates?.pastIds.has(e.id) ? "past" : undefined
+                          }
+                          nowLabel={
+                            currentStopId === e.id
+                              ? nextStopId ? `עכשיו · מ-${e.time_of_day?.slice(0, 5)}` : "האחרונה להיום"
+                              : nextStopId === e.id
+                                ? ["הבא", untilLabel(e.time_of_day, nowHHMM)].filter(Boolean).join(" · ")
+                                : undefined
+                          }
                           sortMode={sortMode}
                           setRef={(el) => { cardRefs.current[e.id] = el; }}
                           onOpenDetails={() => setDetailsFor(e)}
@@ -2273,7 +2306,7 @@ function SegmentOptions({
 
 
 function SortableEntry({
-  entry, pinIndex, sequenceNumber, highlighted, isCurrent, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
+  entry, pinIndex, sequenceNumber, highlighted, nowState, nowLabel, setRef, onOpenDetails, sortMode, hintHandle, recById, isLast,
   missingLocation: noLocation, onUpdateLocation,
 }: {
   entry: EntryRow;
@@ -2282,8 +2315,10 @@ function SortableEntry({
   pinIndex: number | null;
   sequenceNumber: number;
   highlighted: boolean;
-  /** Today's current stop (the latest one whose time came): a thin accent bar. */
-  isCurrent?: boolean;
+  /** Today only: the current stop, the next one, or one whose time has passed (dimmed, still tappable). */
+  nowState?: "now" | "next" | "past";
+  /** Chip text for the current / next stop. */
+  nowLabel?: string;
   setRef: (el: HTMLDivElement | null) => void;
   onOpenDetails: () => void;
   onEdit: () => void;
@@ -2326,7 +2361,7 @@ function SortableEntry({
   }, [hintHandle]);
 
   return (
-    <div ref={(el) => { setNodeRef(el); setRef(el); }} style={style} dir="rtl" className="day-stop relative flex items-stretch gap-2">
+    <div ref={(el) => { setNodeRef(el); setRef(el); }} style={style} dir="rtl" data-now={nowState} className="day-stop relative flex items-stretch gap-2">
       {/* Timeline rail (right in RTL) — narrow, content gets the width */}
       <div className="day-stop-rail w-[36px] shrink-0 relative flex flex-col items-center pt-2 pointer-events-none">
         {!isLast && (
@@ -2353,15 +2388,10 @@ function SortableEntry({
         transition={{ duration: 0.35 }}
         className="day-stop-card relative flex-1 min-w-0 bg-card rounded-2xl cursor-pointer p-2.5"
         style={{ border: "1px solid var(--border)" }}
-        data-current={isCurrent ? "true" : undefined}
-        aria-current={isCurrent ? "time" : undefined}
+        data-current={nowState === "now" ? "true" : undefined}
+        aria-current={nowState === "now" ? "time" : undefined}
       >
-        {isCurrent && (
-          <span
-            className="day-stop-now absolute right-0 top-2.5 bottom-2.5 w-[3px] rounded-l-full bg-[color:var(--accent)]"
-            aria-hidden
-          />
-        )}
+        {nowLabel && <span className="day-stop-now-chip">{nowLabel}</span>}
         <div className="flex items-center gap-2.5">
           {/* Drag handle — only in sort mode */}
           {sortMode && (
@@ -2403,7 +2433,7 @@ function SortableEntry({
 
           <div className="flex-1 min-w-0">
             <div className="flex items-start gap-1.5 flex-wrap">
-              <span className="entry-title text-[15px] font-semibold leading-snug text-right break-words"><bdi>{entry.title}</bdi></span>
+              <span className="entry-title text-[15px] font-semibold leading-snug text-right break-words"><bdi>{entry.title}</bdi>{nowState === "past" && <span className="sr-only"> (השעה עברה)</span>}</span>
               {isVisited && (
                 <>
                   <span className="inline-flex w-2 h-2 mt-1.5 rounded-full shrink-0" style={{ background: "#10B981" }} title="ביקרתם כאן" />
