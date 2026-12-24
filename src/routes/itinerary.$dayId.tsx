@@ -40,6 +40,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { haversine, fmtDistance } from "@/lib/geo";
 import { RecDescription } from "@/components/RecDescription";
 import { computeOptimalOrder } from "@/lib/day-route-order";
+import { daySearchArea, type SearchArea } from "@/lib/search-area";
 import { PlacesSearch, type NearbyOption, type SelectedPlace } from "@/components/PlacesSearch";
 import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
@@ -259,6 +260,13 @@ function DayDetail() {
       recs: allRecs,
     }),
   })), [sortedEntries, recById, locationHotels, nightHotel, allRecs]);
+
+  // Place searches lean towards the day's stops (approximate area, never the user's position).
+  // A flight's airport is not part of the area.
+  const searchArea = useMemo(
+    () => daySearchArea(entries.flatMap((e) => (e.entry_type === "flight" ? [] : coordsOf(e) ?? []))),
+    [entries],
+  );
 
   const [pickerOpen, setPickerOpen] = useState(false);
   const [entryType, setEntryType] = useState<EntryType | null>(null);
@@ -1581,6 +1589,7 @@ function DayDetail() {
                 key={`quick-${entries.length}`}
                 placeholder="חיפוש מהיר בגוגל..."
                 nearby={isTripToday ? { recs: allRecs, above: true } : undefined}
+                area={searchArea}
                 onSelect={(place) => { if (assertOnline()) quickAdd.mutate(place); }}
               />
             </div>
@@ -1851,6 +1860,7 @@ function DayDetail() {
             dayId={day.id}
             entryType={entryType}
             defaultOrder={entries.length}
+            searchArea={searchArea}
             onDone={() => { setEntryType(null); setPickerOpen(false); }}
             onBack={() => setEntryType(null)}
           />
@@ -1865,6 +1875,7 @@ function DayDetail() {
             entryType={editEntry.entry_type as EntryType}
             defaultOrder={editEntry.display_order}
             existing={editEntry}
+            searchArea={searchArea}
             onDone={() => setEditEntry(null)}
           />
         )}
@@ -1879,6 +1890,7 @@ function DayDetail() {
           <div className="pt-2 pb-2">
             <PlacesSearch
               nearby={isTripToday ? { recs: allRecs, allowHere: true } : undefined}
+              area={searchArea}
               onSelect={(place) => {
                 if (assertOnline()) updateEntryLocation.mutate({ entry: editLocationEntry, place });
               }}
@@ -1906,6 +1918,7 @@ function DayDetail() {
           <NavigateToForm
             pending={addNavigate.isPending}
             nearby={isTripToday ? { recs: allRecs } : undefined}
+            area={searchArea}
             onSubmit={(place, note) => addNavigate.mutate({ place, note })}
           />
         )}
@@ -3020,10 +3033,12 @@ function StopNearbyRecsSection({
 function NavigateToForm({
   pending,
   nearby,
+  area,
   onSubmit,
 }: {
   pending: boolean;
   nearby?: NearbyOption;
+  area?: SearchArea | null;
   onSubmit: (place: SelectedPlace | null, note: string) => void;
 }) {
   const [place, setPlace] = useState<SelectedPlace | null>(null);
@@ -3049,7 +3064,7 @@ function NavigateToForm({
             </button>
           </div>
         ) : (
-          <PlacesSearch onSelect={(p) => setPlace(p)} placeholder="חפש כתובת או מקום..." nearby={nearby} />
+          <PlacesSearch onSelect={(p) => setPlace(p)} placeholder="חפש כתובת או מקום..." nearby={nearby} area={area} />
         )}
       </div>
 
@@ -3295,6 +3310,7 @@ function EntryForm(props: {
   entryType: EntryType;
   defaultOrder: number;
   existing?: EntryRow;
+  searchArea?: SearchArea | null;
   onDone: () => void;
   onBack?: () => void;
 }) {
@@ -3532,6 +3548,7 @@ type BaseFormProps = {
   dayId: string;
   defaultOrder: number;
   existing?: EntryRow;
+  searchArea?: SearchArea | null;
   onDone: () => void;
 };
 
@@ -4240,7 +4257,7 @@ function SavedRecsPicker({
   );
 }
 
-function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormProps & { recType: "attraction" | "food" }) {
+function PlaceForm({ dayId, defaultOrder, existing, searchArea, onDone, recType }: BaseFormProps & { recType: "attraction" | "food" }) {
 
   const [name, setName] = useState(existing?.title ?? "");
   const [time, setTime] = useState(existing?.time_of_day ?? "");
@@ -4436,7 +4453,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
       {!manualMode && !placeSelected && (
         <>
           <div className="text-[11px] text-muted-foreground px-1">או חפש מקום חדש בגוגל</div>
-          <PlacesSearch onSelect={handlePlace} placeholder={recType === "food" ? "חפש מסעדה..." : "חפש אטרקציה..."} nearby={nearby} />
+          <PlacesSearch onSelect={handlePlace} placeholder={recType === "food" ? "חפש מסעדה..." : "חפש אטרקציה..."} nearby={nearby} area={searchArea} />
           <button type="button" onClick={() => setManualMode(true)}
             className="text-xs text-muted-foreground underline min-h-0 h-auto p-0">
             הוסף ידנית

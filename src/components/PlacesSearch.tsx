@@ -10,6 +10,7 @@ import {
 import { isQuotaExceeded, QUOTA_MESSAGES } from "@/lib/google-quota";
 import { useNearbyPlaces } from "@/hooks/use-nearby-places";
 import { nearbyDistanceLabel } from "@/lib/nearby-expense";
+import type { SearchArea } from "@/lib/search-area";
 import { herePlace, nearbySuggestions, suggestionPlace, type SuggestRec } from "@/lib/nearby-suggestions";
 
 export type SelectedPlace = {
@@ -107,6 +108,7 @@ export function PlacesSearch({
   onPick,
   initialQuery,
   nearby,
+  area,
 }: {
   onSelect: (place: SelectedPlace) => void;
   placeholder?: string;
@@ -121,6 +123,8 @@ export function PlacesSearch({
   initialQuery?: string;
   /** Off by default: suggestions near the user while the field is empty. */
   nearby?: NearbyOption;
+  /** Approximate area results lean towards (the trip day's stops). Without it the search is as before. */
+  area?: SearchArea | null;
 }) {
   const autocomplete = useServerFn(autocompletePlaces);
   const details = useServerFn(getPlaceDetails);
@@ -169,7 +173,7 @@ export function PlacesSearch({
     setLoading(true);
     setError(false);
     try {
-      const r = await autocomplete({ data: { input: q, sessionToken: token } });
+      const r = await autocomplete({ data: { input: q, sessionToken: token, ...(area ? { area } : {}) } });
       if (!mountedRef.current || my !== seqRef.current) return;
       if (r.error) {
         setError(true);
