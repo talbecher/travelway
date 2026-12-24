@@ -5,6 +5,7 @@ import { Locate, LocateFixed } from "lucide-react";
 import { useHeading } from "@/hooks/use-heading";
 import { useLivePosition } from "@/hooks/use-live-position";
 import type { GeoFailure } from "@/lib/geo";
+import { distanceFromUser } from "@/lib/user-distance";
 
 /**
  * "My location" pieces shared by the Leaflet maps (RecsMap, DayMap, StopFocusMap). Imports Leaflet, so it
@@ -110,6 +111,8 @@ export function LiveUserLocation({
   size,
   coveredBottom = 0,
   showHeading = false,
+  measureTo = null,
+  onDistance,
   onGeoError,
 }: {
   bottom: number;
@@ -122,6 +125,9 @@ export function LiveUserLocation({
    * the position is known, so two permission prompts never open together.
    */
   showHeading?: boolean;
+  /** `onDistance` gets the distance to this point as text, or null without an up-to-date position. */
+  measureTo?: UserPos | null;
+  onDistance?: (label: string | null) => void;
   onGeoError: (kind: GeoFailure) => void;
 }) {
   const map = useMap();
@@ -130,6 +136,21 @@ export function LiveUserLocation({
     setFollowing(false);
     onGeoError(kind);
   });
+  // A position from before the app went to the background is not up to date until a new one arrives.
+  const [oldPos, setOldPos] = useState<UserPos | null>(null);
+  const posRef = useRef<UserPos | null>(null);
+  useEffect(() => { posRef.current = pos; }, [pos]);
+  useEffect(() => {
+    const onHide = () => { if (document.visibilityState === "hidden") setOldPos(posRef.current); };
+    document.addEventListener("visibilitychange", onHide);
+    return () => document.removeEventListener("visibilitychange", onHide);
+  }, []);
+  const distance = pos && !stale && pos !== oldPos && measureTo ? distanceFromUser(pos, measureTo) : null;
+  const distanceCb = useRef(onDistance);
+  useEffect(() => { distanceCb.current = onDistance; });
+  useEffect(() => { distanceCb.current?.(distance); }, [distance]);
+  useEffect(() => () => distanceCb.current?.(null), []);
+
   /** The next centering is the tap's own: come close enough to see the street. */
   const zoomIn = useRef(false);
   const zooming = useRef(false);

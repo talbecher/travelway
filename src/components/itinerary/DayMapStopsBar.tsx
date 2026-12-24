@@ -21,12 +21,15 @@ const SWIPE_PX = 24;
 export function DayMapStopsBar({
   rows,
   nextNote,
+  nextDistance,
   barRef,
   onPick,
 }: {
   rows: StopsBarRow[];
   /** "בעוד 40 דק׳" beside the next stop. */
   nextNote?: string | null;
+  /** "350 מ׳ ממך": only with an up-to-date position. */
+  nextDistance?: string | null;
   barRef?: React.RefObject<HTMLDivElement | null>;
   onPick: (row: StopsBarRow) => void;
 }) {
@@ -87,9 +90,9 @@ export function DayMapStopsBar({
                 {lead.time && <span dir="ltr" className="shrink-0 tabular-nums">{lead.time.slice(0, 5)}</span>}
                 <bdi className="truncate">{lead.title}</bdi>
               </span>
-              {next && (now || nextNote) && (
+              {next && (now || nextNote || nextDistance) && (
                 <span className="block truncate text-[12px] text-muted-foreground">
-                  {[nextNote, now ? `עכשיו: ${now.title}` : null].filter(Boolean).join(" · ")}
+                  {[nextNote, nextDistance, now ? `עכשיו: ${now.title}` : null].filter(Boolean).join(" · ")}
                 </span>
               )}
             </>
