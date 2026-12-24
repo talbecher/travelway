@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useServerFn } from "@tanstack/react-start";
-import { Search, X } from "lucide-react";
+import { LocateFixed, Search, X } from "lucide-react";
 import {
   autocompletePlaces,
   getPlaceDetails,
@@ -8,6 +8,9 @@ import {
   type PlaceSuggestion,
 } from "@/lib/places.functions";
 import { isQuotaExceeded, QUOTA_MESSAGES } from "@/lib/google-quota";
+import { useNearbyPlaces } from "@/hooks/use-nearby-places";
+import { nearbyDistanceLabel } from "@/lib/nearby-expense";
+import { herePlace, nearbySuggestions, suggestionPlace, type SuggestRec } from "@/lib/nearby-suggestions";
 
 export type SelectedPlace = {
   name: string;
@@ -23,6 +26,8 @@ export type SelectedPlace = {
   primaryType?: string | null;
   /** Google place id (provider_place_id). */
   placeId?: string;
+  /** Set when a saved recommendation was picked from the nearby suggestions. */
+  recId?: string;
 };
 
 function newToken(): string {
@@ -30,6 +35,68 @@ function newToken(): string {
 }
 
 export type PickedSuggestion = { placeId: string; label: string; sessionToken: string };
+
+/** Turns on "near me" suggestions while the field is empty. */
+export type NearbyOption = {
+  recs: SuggestRec[];
+  /** Also offer the current position itself (it has no place name). */
+  allowHere?: boolean;
+  /** Open the lists above the field: for a field at the bottom of the screen, over the navigation. */
+  above?: boolean;
+};
+
+/**
+ * What an empty field offers near the user: saved recommendations (free) and, only on a tap,
+ * Google places. Mounted while the list is open, so the position is fresh per opening; permission
+ * is asked only on a tap.
+ */
+function NearbySuggestions({ recs, allowHere, onPick }: Omit<NearbyOption, "above"> & { onPick: (place: SelectedPlace) => void }) {
+  const { geo, pos, google, googleState, locate, findGoogle } = useNearbyPlaces({ autoGoogle: false });
+  const items = pos ? nearbySuggestions(pos, recs, google) : [];
+  const row = "flex min-h-12 w-full items-center gap-2.5 border-b border-border px-3 text-right text-sm last:border-b-0";
+  const note = "p-3 text-xs text-muted-foreground";
+  // Keep the focus in the field, so the list does not close under the tap.
+  const keepFocus = (e: React.MouseEvent) => e.preventDefault();
+
+  if (geo === "checking" || geo === "locating") return <div className={note}>מאתר מיקום…</div>;
+  if (geo === "denied") return <div className={note}>אין הרשאת מיקום. אפשר לחפש לפי שם</div>;
+  if (geo === "ask" || !pos)
+    return (
+      <button type="button" onMouseDown={keepFocus} onClick={() => locate()} className={row}>
+        <LocateFixed size={16} className="shrink-0 text-[color:var(--accent-text)]" aria-hidden /> הצע לפי המיקום שלי
+      </button>
+    );
+  return (
+    <div role="group" aria-label="הצעות לידך" data-nearby-suggestions>
+      {allowHere && (
+        <button type="button" onMouseDown={keepFocus} onClick={() => onPick(herePlace(pos))} className={row}>
+          <LocateFixed size={16} className="shrink-0 text-[color:var(--accent-text)]" aria-hidden /> המיקום הנוכחי
+        </button>
+      )}
+      {items.map((c) => (
+        <button key={c.key} type="button" onMouseDown={keepFocus} onClick={() => onPick(suggestionPlace(c, recs, google))} className={row}>
+          <span className="shrink-0" aria-hidden>{c.kind === "saved" ? "⭐" : "📍"}</span>
+          <span className="min-w-0 flex-1 truncate font-medium">
+            <bdi>{c.name}</bdi>
+            {c.kind === "saved" && <span className="sr-only"> (המלצה שמורה)</span>}
+          </span>
+          <span className="shrink-0 text-xs text-muted-foreground">
+            {c.kind === "google" && c.typeLabel ? `${c.typeLabel} · ` : ""}
+            {nearbyDistanceLabel(c.distanceM)}
+          </span>
+        </button>
+      ))}
+      {items.length === 0 && <div className={note}>{googleState === "ready" ? "לא נמצאו מקומות לידך" : "אין המלצות שמורות לידך"}</div>}
+      {googleState !== "ready" && googleState !== "quota" && (
+        <button type="button" disabled={googleState === "loading"} onMouseDown={keepFocus} onClick={findGoogle} className={row}>
+          <Search size={16} className="shrink-0 text-[color:var(--accent-text)]" aria-hidden />
+          {googleState === "loading" ? "מחפש לידך…" : googleState === "error" ? "החיפוש לידך נכשל. נסו שוב" : "מצא לידי ב-Google"}
+        </button>
+      )}
+      {googleState === "quota" && <div className={note} role="alert">{QUOTA_MESSAGES.search}</div>}
+    </div>
+  );
+}
 
 export function PlacesSearch({
   onSelect,
@@ -39,6 +106,7 @@ export function PlacesSearch({
   suggestionOnly = false,
   onPick,
   initialQuery,
+  nearby,
 }: {
   onSelect: (place: SelectedPlace) => void;
   placeholder?: string;
@@ -51,6 +119,8 @@ export function PlacesSearch({
   onPick?: (pick: PickedSuggestion | null) => void;
   /** Initial input text (not a selection). */
   initialQuery?: string;
+  /** Off by default: suggestions near the user while the field is empty. */
+  nearby?: NearbyOption;
 }) {
   const autocomplete = useServerFn(autocompletePlaces);
   const details = useServerFn(getPlaceDetails);
@@ -216,6 +286,8 @@ export function PlacesSearch({
   }
 
   const showList = open && query.trim().length >= 2;
+  const showNearby = !!nearby && open && !query.trim();
+  const listCls = `absolute z-30 left-0 right-0 ${nearby?.above ? "bottom-full mb-1" : "mt-1"} bg-card border border-border rounded-lg shadow-lg max-h-[320px] overflow-y-auto`;
   const activeId = active >= 0 && results[active] ? `${listId}-opt-${active}` : undefined;
 
   return (
@@ -234,7 +306,8 @@ export function PlacesSearch({
           aria-activedescendant={activeId}
           value={query}
           onChange={(e) => onChange(e.target.value)}
-          onFocus={() => query && setOpen(true)}
+          onFocus={() => (query || nearby) && setOpen(true)}
+          onClick={() => nearby && setOpen(true)}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
               setOpen(false);
@@ -273,8 +346,15 @@ export function PlacesSearch({
         )}
       </div>
 
+      {showNearby && nearby && (
+        // In a sheet the suggestions take their own space, so the sheet grows to show them.
+        <div className={nearby.above ? listCls : "mt-1 bg-card border border-border rounded-lg max-h-[320px] overflow-y-auto"}>
+          <NearbySuggestions recs={nearby.recs} allowHere={nearby.allowHere} onPick={(place) => { setOpen(false); onSelect(place); }} />
+        </div>
+      )}
+
       {showList && (
-        <div className="absolute z-30 left-0 right-0 mt-1 bg-card border border-border rounded-lg shadow-lg max-h-[320px] overflow-y-auto">
+        <div className={listCls}>
           {detailsError && (
             <div className="p-3 text-xs text-[color:var(--accent-2)]" role="alert">
               {quota ? QUOTA_MESSAGES.search : "לא הצלחנו לטעון את פרטי המקום — נסה שוב"}
