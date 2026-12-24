@@ -4,6 +4,7 @@ import { fetchNearbyPlaces, parseNearbyInput, type NearbySearchResponse } from "
 import { QUOTA_EXCEEDED } from "./google-quota";
 import { consumeGoogleQuota } from "./google-quota.server";
 import { PLACE_ID_RE } from "./destination-place-cache";
+import { areaBias, parseSearchArea, type SearchArea } from "./search-area";
 
 export type PlaceResult = {
   id: string;
@@ -43,11 +44,15 @@ type AutocompleteResponse = { suggestions: PlaceSuggestion[]; error?: string };
 
 export const autocompletePlaces = createServerFn({ method: "POST" })
   .middleware([requireSupabaseAuth])
-  .inputValidator((input: { input: string; sessionToken: string }) => {
+  .inputValidator((input: { input: string; sessionToken: string; area?: SearchArea | null }) => {
     if (!input || typeof input.input !== "string") throw new Error("input required");
     if (typeof input.sessionToken !== "string" || !TOKEN_RE.test(input.sessionToken))
       throw new Error("invalid session");
-    return { input: input.input.slice(0, 200).trim(), sessionToken: input.sessionToken };
+    return {
+      input: input.input.slice(0, 200).trim(),
+      sessionToken: input.sessionToken,
+      area: parseSearchArea(input.area),
+    };
   })
   .handler(async ({ data, context }): Promise<AutocompleteResponse> => {
     if (data.input.length < 2) return { suggestions: [] };
@@ -71,6 +76,7 @@ export const autocompletePlaces = createServerFn({ method: "POST" })
           input: data.input,
           languageCode: "he",
           sessionToken: data.sessionToken,
+          ...areaBias(data.area),
         }),
       });
       clearTimeout(timeout);
