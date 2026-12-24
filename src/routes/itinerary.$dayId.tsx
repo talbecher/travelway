@@ -361,6 +361,8 @@ function DayDetail() {
 
   // View state — list / map are two modes of the same day.
   const mapOpen = Route.useSearch().view === "map";
+  /** Distance from the user to the next stop, reported by the open map. */
+  const [nextDistance, setNextDistance] = useState<string | null>(null);
   const [sortMode, setSortMode] = useState(false);
   const [selectedStopId, setSelectedStopId] = useState<string | null>(null);
   const [selectedSegment, setSelectedSegment] = useState<{ fromId: string; toId: string } | null>(null);
@@ -1636,6 +1638,8 @@ function DayDetail() {
                 fullScreen
                 stops={mapStops}
                 plan={mapPlan}
+                distanceToId={nextStopId}
+                onDistance={setNextDistance}
                 highlightId={selectedStopId}
                 segmentIds={selectedSegment}
                 bottomPadding={mapBottomPad}
@@ -1771,6 +1775,7 @@ function DayDetail() {
                   id: e.id, number: i + 1, title: e.title, time: e.time_of_day, state: nowStateOf(e.id), located: stopIndexById[e.id] != null,
                 }))}
                 nextNote={nextStopId ? untilLabel(entries.find((e) => e.id === nextStopId)?.time_of_day, nowHHMM) : null}
+                nextDistance={nextDistance}
                 onPick={(row) => {
                   if (row.located) setSelectedStopId(row.id);
                   else setDetailsForId(row.id);

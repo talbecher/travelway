@@ -670,6 +670,8 @@ export default function DayMap({
   selectedNearbyId = null,
   onNearbyTap,
   fullScreen = false,
+  distanceToId = null,
+  onDistance,
 }: {
   stops: MapStop[];
   /**
@@ -691,6 +693,9 @@ export default function DayMap({
   onNearbyTap?: (id: string) => void;
   /** Full-screen day map: 44px buttons, no +/- on touch screens, stop names when zoomed in. */
   fullScreen?: boolean;
+  /** Reports how far the user is from this stop ("350 מ׳ ממך"), null when unknown. */
+  distanceToId?: string | null;
+  onDistance?: (label: string | null) => void;
 }) {
   const [mounted, setMounted] = useState(false);
   useEffect(() => { setMounted(true); }, []);
@@ -862,7 +867,15 @@ export default function DayMap({
         <SizeWatcher />
         {fullScreen && <ZoomNames />}
         {/* Drawn outside FitBounds, so the user's dot never changes how the day's stops are framed. */}
-        <LiveUserLocation showHeading bottom={locateBottom} size={buttonSize} coveredBottom={fullScreen ? bottomPadding : 0} onGeoError={setGeoError} />
+        <LiveUserLocation
+          showHeading
+          bottom={locateBottom}
+          size={buttonSize}
+          coveredBottom={fullScreen ? bottomPadding : 0}
+          measureTo={distanceToId ? byId.get(distanceToId) ?? null : null}
+          onDistance={onDistance}
+          onGeoError={setGeoError}
+        />
 
         {/* Optional recommendations layer — separate from the route, numbering and clustering. */}
         {showAnchor && nearbyAnchor && (
