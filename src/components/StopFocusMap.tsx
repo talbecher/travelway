@@ -40,12 +40,12 @@ const LABEL_STYLE =
   "padding:2px 8px;font-size:11px;font-weight:600;box-shadow:0 2px 6px rgba(0,0,0,0.2);";
 
 /** The stop itself: larger, type-colored, coral ring, label always shown. Not interactive. */
-function stopIcon(stop: FocusStop): L.DivIcon {
+function stopIcon(stop: FocusStop, name: string): L.DivIcon {
   const color = TYPE_PIN_COLOR[stop.type] ?? "#6C63FF";
   return L.divIcon({
     className: "day-pin-wrap",
     html:
-      `<div role="img" aria-label="${esc(`התחנה: ${stop.title}`)}" data-focus-stop style="position:relative;width:0;height:0;">` +
+      `<div role="img" aria-label="${esc(`${name}: ${stop.title}`)}" data-focus-stop style="position:relative;width:0;height:0;">` +
       `<div style="position:absolute;left:-22px;top:-22px;width:44px;height:44px;border-radius:50%;background:${color};` +
       `border:3px solid #fff;box-shadow:0 2px 10px rgba(0,0,0,0.35);outline:3px solid ${SELECT_RING};outline-offset:2px;` +
       `display:flex;align-items:center;justify-content:center;color:#fff;font-size:20px;line-height:1;">★</div>` +
@@ -83,7 +83,7 @@ function recIcon(rec: FocusRec, selected: boolean): L.DivIcon {
       `style="position:relative;width:0;height:0;">` +
       `<div style="position:absolute;left:-22px;top:-22px;width:44px;height:44px;"></div>` +
       `<div style="position:absolute;left:${-half}px;top:${-half}px;width:${size}px;height:${size}px;border-radius:9px;` +
-      `background:${rec.added ? "#E7F6EC" : "#fff"};border:2px ${rec.added ? "solid" : "dashed"} ${color};` +
+      `background:${rec.added ? "#E7F6EC" : "#fff"};color:#1a1a23;border:2px ${rec.added ? "solid" : "dashed"} ${color};` +
       `box-shadow:0 1px 5px rgba(0,0,0,0.25);display:flex;align-items:center;justify-content:center;` +
       `font-size:${selected ? 19 : 15}px;line-height:1;${rec.visited && !rec.added ? "opacity:.75;" : ""}` +
       (selected ? `outline:3px solid ${SELECT_RING};outline-offset:2px;` : "") +
@@ -126,7 +126,7 @@ function DeselectOnMapTap({ onSelect }: { onSelect: (id: string | null) => void 
 }
 
 /** Re-centers on the stop with the neighborhood zoom (button). */
-function RecenterButton({ stop, bottom }: { stop: FocusStop; bottom: number }) {
+function RecenterButton({ stop, name, bottom }: { stop: FocusStop; name: string; bottom: number }) {
   const map = useMap();
   return (
     <button
@@ -137,7 +137,7 @@ function RecenterButton({ stop, bottom }: { stop: FocusStop; bottom: number }) {
         stopFollowingUser(map);
         map.setView([stop.lat, stop.lng], 15, { animate: !prefersReducedMotion() });
       }}
-      aria-label="חזרה לתחנה"
+      aria-label={`חזרה ל${name.replace(/^ה/, "")}`}
       style={{
         position: "absolute", bottom, right: 12, zIndex: 500,
         width: 44, height: 44, borderRadius: 999,
@@ -154,6 +154,7 @@ function RecenterButton({ stop, bottom }: { stop: FocusStop; bottom: number }) {
 
 export default function StopFocusMap({
   stop,
+  stopName = "התחנה",
   recs,
   radiusKm,
   selectedId,
@@ -161,6 +162,8 @@ export default function StopFocusMap({
   bottomPadding = 0,
 }: {
   stop: FocusStop;
+  /** What the centered point is called for screen readers. */
+  stopName?: string;
   recs: FocusRec[];
   radiusKm: number;
   selectedId: string | null;
@@ -210,9 +213,9 @@ export default function StopFocusMap({
             eventHandlers={{ click: () => onSelect(r.id) }}
           />
         ))}
-        <Marker position={[stop.lat, stop.lng]} icon={stopIcon(stop)} zIndexOffset={600} interactive={false} />
+        <Marker position={[stop.lat, stop.lng]} icon={stopIcon(stop, stopName)} zIndexOffset={600} interactive={false} />
         <FocusSelected rec={selected} bottomPadding={bottomPadding} />
-        <RecenterButton stop={stop} bottom={controlsBottom + 52} />
+        <RecenterButton stop={stop} name={stopName} bottom={controlsBottom + 52} />
         <LiveUserLocation bottom={controlsBottom} size={44} coveredBottom={bottomPadding} onGeoError={setGeoError} />
         {geoError && <GeoErrorBubble bottom={controlsBottom + 52} kind={geoError} />}
       </MapContainer>
