@@ -291,9 +291,10 @@ export function HayinuKanSheet({
             )}
             <PlacesSearch
               placeholder="חפשו מסעדה, קפה, אטרקציה..."
+              nearby={todayDay ? { recs: recs ?? [] } : undefined}
               onSelect={(p) => {
                 setSelectedPlace(p);
-                setPlannedRecId(null);
+                setPlannedRecId(p.recId ?? null);
                 setFromPlanned(false);
                 setManualName("");
                 setStep("confirm");

@@ -40,7 +40,7 @@ import { useServerFn } from "@tanstack/react-start";
 import { haversine, fmtDistance } from "@/lib/geo";
 import { RecDescription } from "@/components/RecDescription";
 import { computeOptimalOrder } from "@/lib/day-route-order";
-import { PlacesSearch, type SelectedPlace } from "@/components/PlacesSearch";
+import { PlacesSearch, type NearbyOption, type SelectedPlace } from "@/components/PlacesSearch";
 import { toast } from "sonner";
 import { assertOnline } from "@/hooks/use-online";
 import { useDayWeather } from "@/hooks/use-weather";
@@ -504,6 +504,12 @@ function DayDetail() {
 
   const quickAdd = useMutation({
     mutationFn: async (place: SelectedPlace) => {
+      if (place.recId) {
+        // A saved recommendation from the nearby suggestions is added as itself, linked.
+        const res = await addSavedRecsToDay([place.recId]);
+        if (res.failed.length > 0) throw new Error("שגיאה בהוספה");
+        return { already: res.added === 0 };
+      }
       await insertDayEntry({
         day_id: dayId,
         entry_type: "attraction",
@@ -516,8 +522,10 @@ function DayDetail() {
         photo_url: place.photo_url,
         time_of_day: null,
       });
+      return { already: false };
     },
-    onSuccess: () => {
+    onSuccess: ({ already }) => {
+      if (already) { toast.info("כבר ביום הזה"); return; }
       qc.invalidateQueries({ queryKey: ["day-entries", dayId] });
       qc.invalidateQueries({ queryKey: ["day-entries-summary"] });
       toast.success("✅ נוסף למסלול");
@@ -1572,7 +1580,8 @@ function DayDetail() {
               <PlacesSearch
                 key={`quick-${entries.length}`}
                 placeholder="חיפוש מהיר בגוגל..."
-                onSelect={(place) => quickAdd.mutate(place)}
+                nearby={isTripToday ? { recs: allRecs, above: true } : undefined}
+                onSelect={(place) => { if (assertOnline()) quickAdd.mutate(place); }}
               />
             </div>
             <button
@@ -1869,9 +1878,10 @@ function DayDetail() {
         {editLocationEntry && (
           <div className="pt-2 pb-2">
             <PlacesSearch
-              onSelect={(place) =>
-                updateEntryLocation.mutate({ entry: editLocationEntry, place })
-              }
+              nearby={isTripToday ? { recs: allRecs, allowHere: true } : undefined}
+              onSelect={(place) => {
+                if (assertOnline()) updateEntryLocation.mutate({ entry: editLocationEntry, place });
+              }}
             />
           </div>
         )}
@@ -1895,6 +1905,7 @@ function DayDetail() {
         {navigateOpen && (
           <NavigateToForm
             pending={addNavigate.isPending}
+            nearby={isTripToday ? { recs: allRecs } : undefined}
             onSubmit={(place, note) => addNavigate.mutate({ place, note })}
           />
         )}
@@ -3008,9 +3019,11 @@ function StopNearbyRecsSection({
 
 function NavigateToForm({
   pending,
+  nearby,
   onSubmit,
 }: {
   pending: boolean;
+  nearby?: NearbyOption;
   onSubmit: (place: SelectedPlace | null, note: string) => void;
 }) {
   const [place, setPlace] = useState<SelectedPlace | null>(null);
@@ -3036,7 +3049,7 @@ function NavigateToForm({
             </button>
           </div>
         ) : (
-          <PlacesSearch onSelect={(p) => setPlace(p)} placeholder="חפש כתובת או מקום..." />
+          <PlacesSearch onSelect={(p) => setPlace(p)} placeholder="חפש כתובת או מקום..." nearby={nearby} />
         )}
       </div>
 
@@ -4269,8 +4282,15 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
     : undefined;
   const hadLocation = !!existing && storedHadLocation(existing, existingLinkedRec);
 
+  // Suggestions near the user only make sense while adding to today.
+  const { data: formDays = [] } = useDays();
+  const todayKey = useTodayKey();
+  const nearby = formDays.some((d) => d.id === dayId && d.date === todayKey)
+    ? { recs: tripRecs.filter((r) => r.type === recType) }
+    : undefined;
+
   function handlePlace(p: SelectedPlace) {
-    setLinkedId(null);
+    setLinkedId(p.recId ?? null);
     setName(p.name);
     setArea(p.address);
     setMapsUrl(p.google_maps_url);
@@ -4311,7 +4331,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
     if (!assertOnline()) return;
     const selectedLocation = placeCoords ?? resolveDayLocation({ google_maps_url: mapsUrl });
     let link: string | null = keepLink;
-    if (!existing && saveToRecs) {
+    if (!existing && saveToRecs && !keepLink) {
       try {
         link = await saveRecommendation({
           type: recType, name: name.trim(), city: area || null,
@@ -4416,7 +4436,7 @@ function PlaceForm({ dayId, defaultOrder, existing, onDone, recType }: BaseFormP
       {!manualMode && !placeSelected && (
         <>
           <div className="text-[11px] text-muted-foreground px-1">או חפש מקום חדש בגוגל</div>
-          <PlacesSearch onSelect={handlePlace} placeholder={recType === "food" ? "חפש מסעדה..." : "חפש אטרקציה..."} />
+          <PlacesSearch onSelect={handlePlace} placeholder={recType === "food" ? "חפש מסעדה..." : "חפש אטרקציה..."} nearby={nearby} />
           <button type="button" onClick={() => setManualMode(true)}
             className="text-xs text-muted-foreground underline min-h-0 h-auto p-0">
             הוסף ידנית
